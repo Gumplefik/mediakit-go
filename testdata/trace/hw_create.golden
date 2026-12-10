@@ -1,0 +1,24 @@
+# HW create: VideoOutput._init on the worker builds TextureHW
+# (VideoOutput.swift:93-105 -> TextureHW.swift:23-36).
+# Written by hand from media_kit commit 16ea556, not from the port's output.
+# Format: `role: fn(args)  # upstream file:line`. Refs are numbered per phase
+# in order of first use; a ref that was released or deleted gets a new number
+# when its value shows up again. Paths: OpenGLHelpers.swift, TextureHW.swift
+# are under macos/media_kit_video/Sources/media_kit_video/plugin/.
+# Not traced: getProcAddress (TextureHW.swift:193-211, mpv's own GL setup),
+# and the mpv client API (mpv_get_property in videoSize).
+#
+# TextureHW.swift:29 -> OpenGLHelpers.createPixelFormat
+worker: CGLChoosePixelFormat([99 12800 73 5 8 64 58 76 96 101 0])  # OpenGLHelpers.swift:8-23
+# TextureHW.swift:30 -> OpenGLHelpers.createContext
+worker: CGLCreateContext(pix#1, ctx#nil)  # OpenGLHelpers.swift:32
+# TextureHW.swift:31 -> OpenGLHelpers.createTextureCache (kCFAllocatorDefault is NULL)
+worker: CVOpenGLTextureCacheCreate(alloc#nil, dict#nil, ctx#1, pix#1, dict#nil)  # OpenGLHelpers.swift:48-55
+# TextureHW.swift:35 -> initMPV
+worker: CGLSetCurrentContext(ctx#1)  # TextureHW.swift:61
+worker: mpv_render_context_create(mpv#1, API_TYPE{opengl}, OPENGL_INIT_PARAMS{fn#1,ptr#nil}, INVALID)  # TextureHW.swift:67-94
+worker: mpv_render_context_set_update_callback(rc#1, fn#2, cbctx#1)  # TextureHW.swift:96-105
+worker: mpv_update_callback()  # TextureHW.swift:98 # port-choice: libmpv calls the update callback synchronously inside mpv_render_context_set_update_callback; the port's trampoline traces it on the calling thread
+# initMPV's defer (TextureHW.swift:62-65)
+worker: glGetError()  # TextureHW.swift:63 -> OpenGLHelpers.swift:257
+worker: CGLSetCurrentContext(ctx#nil)  # TextureHW.swift:64

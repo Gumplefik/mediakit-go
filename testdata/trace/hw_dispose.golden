@@ -1,0 +1,98 @@
+# HW dispose: VideoOutputManager.destroy drops the VideoOutput on main
+# (VideoOutputManager.swift:46-55); VideoOutput.deinit cancels the worker and
+# queues registry.unregisterTexture on main (VideoOutput.swift:65-70, 137-145).
+# TextureHW.deinit (TextureHW.swift:38-49) then runs on the thread that drops
+# the last reference to the texture (Flutter's, after unregister).
+# port-choice: that thread is a fresh goroutine locked to its OS thread, which
+# runs Close after Unregister ran on main; it has no trace role (other).
+# Written by hand from media_kit commit 16ea556, not from the port's output.
+# Refs are numbered per phase in order of first use; a ref that was released
+# or deleted gets a new number when its value shows up again. TextureHW.swift,
+# gl/TextureGLContext.swift, gl/OpenGLHelpers.swift are under
+# macos/media_kit_video/Sources/media_kit_video/plugin/.
+#
+# TextureHW.swift:39 disposePixelBuffer -> textureContexts.reinit(objects: [])
+# (TextureHW.swift:153-155, SwappableObjectManager.swift:40-42) drops the three
+# contexts: available first, then ready, then current.
+#
+# --- TextureGLContext 1 deinit (TextureGLContext.swift:39-44) ---
+# deletePixeBuffer (TextureGLContext.swift:40 -> OpenGLHelpers.swift:202-208) makes no call.
+# TextureGLContext.swift:41 -> OpenGLHelpers.deleteTexture
+other: CGLSetCurrentContext(ctx#1)  # OpenGLHelpers.swift:218 # port-choice: role other, see the header
+other: CVOpenGLTextureGetName(tex#1)  # OpenGLHelpers.swift:224
+other: glDeleteTextures(1, glname#1)  # OpenGLHelpers.swift:225
+other: glGetError()  # OpenGLHelpers.swift:220 (defer) -> :257
+other: CGLSetCurrentContext(ctx#nil)  # OpenGLHelpers.swift:221 (defer)
+# TextureGLContext.swift:42 -> OpenGLHelpers.deleteRenderBuffer
+other: CGLSetCurrentContext(ctx#1)  # OpenGLHelpers.swift:232
+other: glDeleteRenderbuffers(1, rb#1)  # OpenGLHelpers.swift:238-239
+other: glGetError()  # OpenGLHelpers.swift:234 (defer) -> :257
+other: CGLSetCurrentContext(ctx#nil)  # OpenGLHelpers.swift:235 (defer)
+# TextureGLContext.swift:43 -> OpenGLHelpers.deleteFrameBuffer
+other: CGLSetCurrentContext(ctx#1)  # OpenGLHelpers.swift:246
+other: glDeleteFramebuffers(1, fb#1)  # OpenGLHelpers.swift:252-253
+other: glGetError()  # OpenGLHelpers.swift:248 (defer) -> :257
+other: CGLSetCurrentContext(ctx#nil)  # OpenGLHelpers.swift:249 (defer)
+# After deinit ARC releases the stored CF properties (TextureGLContext.swift:9-10).
+other: CFRelease(tex#1)  # TextureGLContext.swift:9 # port-choice: ARC release made explicit, declaration order texture then pixelBuffer (R§10.4)
+other: CFRelease(pb#1)  # TextureGLContext.swift:10 # port-choice: ARC release made explicit
+#
+# --- TextureGLContext 2 deinit (TextureGLContext.swift:39-44) ---
+# deletePixeBuffer (TextureGLContext.swift:40 -> OpenGLHelpers.swift:202-208) makes no call.
+# TextureGLContext.swift:41 -> OpenGLHelpers.deleteTexture
+other: CGLSetCurrentContext(ctx#1)  # OpenGLHelpers.swift:218 # port-choice: role other, see the header
+other: CVOpenGLTextureGetName(tex#2)  # OpenGLHelpers.swift:224
+other: glDeleteTextures(1, glname#2)  # OpenGLHelpers.swift:225
+other: glGetError()  # OpenGLHelpers.swift:220 (defer) -> :257
+other: CGLSetCurrentContext(ctx#nil)  # OpenGLHelpers.swift:221 (defer)
+# TextureGLContext.swift:42 -> OpenGLHelpers.deleteRenderBuffer
+other: CGLSetCurrentContext(ctx#1)  # OpenGLHelpers.swift:232
+other: glDeleteRenderbuffers(1, rb#2)  # OpenGLHelpers.swift:238-239
+other: glGetError()  # OpenGLHelpers.swift:234 (defer) -> :257
+other: CGLSetCurrentContext(ctx#nil)  # OpenGLHelpers.swift:235 (defer)
+# TextureGLContext.swift:43 -> OpenGLHelpers.deleteFrameBuffer
+other: CGLSetCurrentContext(ctx#1)  # OpenGLHelpers.swift:246
+other: glDeleteFramebuffers(1, fb#2)  # OpenGLHelpers.swift:252-253
+other: glGetError()  # OpenGLHelpers.swift:248 (defer) -> :257
+other: CGLSetCurrentContext(ctx#nil)  # OpenGLHelpers.swift:249 (defer)
+# After deinit ARC releases the stored CF properties (TextureGLContext.swift:9-10).
+other: CFRelease(tex#2)  # TextureGLContext.swift:9 # port-choice: ARC release made explicit, declaration order texture then pixelBuffer (R§10.4)
+other: CFRelease(pb#2)  # TextureGLContext.swift:10 # port-choice: ARC release made explicit
+#
+# --- TextureGLContext 3 deinit (TextureGLContext.swift:39-44) ---
+# deletePixeBuffer (TextureGLContext.swift:40 -> OpenGLHelpers.swift:202-208) makes no call.
+# TextureGLContext.swift:41 -> OpenGLHelpers.deleteTexture
+other: CGLSetCurrentContext(ctx#1)  # OpenGLHelpers.swift:218 # port-choice: role other, see the header
+other: CVOpenGLTextureGetName(tex#3)  # OpenGLHelpers.swift:224
+other: glDeleteTextures(1, glname#3)  # OpenGLHelpers.swift:225
+other: glGetError()  # OpenGLHelpers.swift:220 (defer) -> :257
+other: CGLSetCurrentContext(ctx#nil)  # OpenGLHelpers.swift:221 (defer)
+# TextureGLContext.swift:42 -> OpenGLHelpers.deleteRenderBuffer
+other: CGLSetCurrentContext(ctx#1)  # OpenGLHelpers.swift:232
+other: glDeleteRenderbuffers(1, rb#3)  # OpenGLHelpers.swift:238-239
+other: glGetError()  # OpenGLHelpers.swift:234 (defer) -> :257
+other: CGLSetCurrentContext(ctx#nil)  # OpenGLHelpers.swift:235 (defer)
+# TextureGLContext.swift:43 -> OpenGLHelpers.deleteFrameBuffer
+other: CGLSetCurrentContext(ctx#1)  # OpenGLHelpers.swift:246
+other: glDeleteFramebuffers(1, fb#3)  # OpenGLHelpers.swift:252-253
+other: glGetError()  # OpenGLHelpers.swift:248 (defer) -> :257
+other: CGLSetCurrentContext(ctx#nil)  # OpenGLHelpers.swift:249 (defer)
+# After deinit ARC releases the stored CF properties (TextureGLContext.swift:9-10).
+other: CFRelease(tex#3)  # TextureGLContext.swift:9 # port-choice: ARC release made explicit, declaration order texture then pixelBuffer (R§10.4)
+other: CFRelease(pb#3)  # TextureGLContext.swift:10 # port-choice: ARC release made explicit
+#
+# TextureHW.swift:40 -> disposeMPV (TextureHW.swift:108-117)
+other: CGLSetCurrentContext(ctx#1)  # TextureHW.swift:109
+other: mpv_render_context_set_update_callback(rc#1, fn#nil, cbctx#nil)  # TextureHW.swift:115
+other: mpv_render_context_free(rc#1)  # TextureHW.swift:116
+other: glGetError()  # TextureHW.swift:111 (defer) -> OpenGLHelpers.swift:257
+other: CGLSetCurrentContext(ctx#nil)  # TextureHW.swift:112 (defer)
+# TextureHW.swift:41 -> OpenGLHelpers.deleteTextureCache
+other: CVOpenGLTextureCacheFlush(cache#1, 0)  # OpenGLHelpers.swift:196
+# TextureHW.swift:42 -> OpenGLHelpers.deletePixelFormat
+other: CGLReleasePixelFormat(pix#1)  # OpenGLHelpers.swift:187
+# TextureHW.swift:48 -> OpenGLHelpers.deleteContext
+other: CGLSetCurrentContext(ctx#nil)  # OpenGLHelpers.swift:191
+other: CGLReleaseContext(ctx#1)  # OpenGLHelpers.swift:192
+# After deinit ARC releases the stored CVOpenGLTextureCache (TextureHW.swift:16).
+other: CFRelease(cache#1)  # TextureHW.swift:16 # port-choice: ARC release made explicit, after the deinit body

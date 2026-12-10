@@ -1,0 +1,28 @@
+# SW resize: the first VideoOutput._updateCallback with a non-zero size runs
+# texture.resize(size) on the worker (VideoOutput.swift:160-163), then renders
+# (VideoOutput.swift:175, see sw_frame.golden). Size 64x48 (quadrants.mkv).
+# Written by hand from media_kit commit 16ea556, not from the port's output.
+# Refs are numbered per phase in order of first use; a ref that was released
+# gets a new number when its value shows up again. TextureSW.swift and
+# TextureSWContext.swift are under common/darwin/Classes/plugin/.
+#
+# TextureSW.resize (TextureSW.swift:84-91) -> createPixelBuffer (:93-104).
+# disposePixelBuffer (:94, :106-108) drops no contexts on the first resize.
+# Then three TextureSWContext(size:) (:98-100), each TextureSWContext.swift:8-10
+# -> createPixelBuffer (TextureSWContext.swift:16-34):
+#
+# --- TextureSWContext 1 ---
+worker: CFDictionaryCreate(1)  # TextureSWContext.swift:17-20 # port-choice: `[kCVPixelBufferMetalCompatibilityKey: true] as CFDictionary` bridging is an explicit CFDictionaryCreate
+worker: CVPixelBufferCreate(alloc#nil, 64, 48, 0x42475241, dict#1)  # TextureSWContext.swift:23-30
+worker: CFRelease(dict#1)  # TextureSWContext.swift:17-30 # port-choice: ARC releases the bridged dictionary after its last use
+#
+# --- TextureSWContext 2 ---
+worker: CFDictionaryCreate(1)  # TextureSWContext.swift:17-20 # port-choice: `[kCVPixelBufferMetalCompatibilityKey: true] as CFDictionary` bridging is an explicit CFDictionaryCreate
+worker: CVPixelBufferCreate(alloc#nil, 64, 48, 0x42475241, dict#2)  # TextureSWContext.swift:23-30
+worker: CFRelease(dict#2)  # TextureSWContext.swift:17-30 # port-choice: ARC releases the bridged dictionary after its last use
+#
+# --- TextureSWContext 3 ---
+worker: CFDictionaryCreate(1)  # TextureSWContext.swift:17-20 # port-choice: `[kCVPixelBufferMetalCompatibilityKey: true] as CFDictionary` bridging is an explicit CFDictionaryCreate
+worker: CVPixelBufferCreate(alloc#nil, 64, 48, 0x42475241, dict#3)  # TextureSWContext.swift:23-30
+worker: CFRelease(dict#3)  # TextureSWContext.swift:17-30 # port-choice: ARC releases the bridged dictionary after its last use
+# textureContexts.reinit(objects:skipCheckArgs:) (TextureSW.swift:96-103) makes no native call.

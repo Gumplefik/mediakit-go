@@ -1,0 +1,99 @@
+# HW resize: the first VideoOutput._updateCallback with a non-zero size runs
+# texture.resize(size) on the worker (VideoOutput.swift:160-163), then renders
+# (VideoOutput.swift:175, see hw_frame.golden). Size 64x48 (quadrants.mkv).
+# Written by hand from media_kit commit 16ea556, not from the port's output.
+# Refs are numbered per phase in order of first use; a ref that was released
+# or deleted gets a new number when its value shows up again. Paths:
+# TextureHW.swift, gl/TextureGLContext.swift, gl/OpenGLHelpers.swift are under
+# macos/media_kit_video/Sources/media_kit_video/plugin/.
+#
+# TextureHW.resize (TextureHW.swift:119-126) -> createPixelBuffer (:128-151).
+# disposePixelBuffer (:129, :153-155) drops no contexts on the first resize.
+# Then three TextureGLContext(context:textureCache:size:) (:133-147), each
+# TextureGLContext.swift:12-37:
+#
+# --- TextureGLContext 1 ---
+# TextureGLContext.swift:19 -> OpenGLHelpers.createPixelBuffer
+worker: CFDictionaryCreate(1)  # OpenGLHelpers.swift:64-67 # port-choice: `[kCVPixelBufferMetalCompatibilityKey: true] as CFDictionary` bridging is an explicit CFDictionaryCreate
+worker: CVPixelBufferCreate(alloc#nil, 64, 48, 0x42475241, dict#1)  # OpenGLHelpers.swift:69-76
+worker: CFRelease(dict#1)  # OpenGLHelpers.swift:64-76 # port-choice: ARC releases the bridged dictionary after its last use
+# TextureGLContext.swift:21-24 -> OpenGLHelpers.createTexture
+worker: CVOpenGLTextureCacheCreateTextureFromImage(alloc#nil, cache#1, pb#1, dict#nil)  # OpenGLHelpers.swift:88-94
+# TextureGLContext.swift:26-29 -> OpenGLHelpers.createRenderBuffer
+worker: CGLSetCurrentContext(ctx#1)  # OpenGLHelpers.swift:107
+worker: glGenRenderbuffers(1)  # OpenGLHelpers.swift:114
+worker: glBindRenderbuffer(0x8D41, rb#1)  # OpenGLHelpers.swift:115
+worker: glRenderbufferStorage(0x8D41, 0x88F0, 64, 48)  # OpenGLHelpers.swift:120-125
+worker: glBindRenderbuffer(0x8D41, rb#nil)  # OpenGLHelpers.swift:117 (defer)
+worker: glGetError()  # OpenGLHelpers.swift:109 (defer) -> :257
+worker: CGLSetCurrentContext(ctx#nil)  # OpenGLHelpers.swift:110 (defer)
+# TextureGLContext.swift:31-36 -> OpenGLHelpers.createFrameBuffer
+worker: CGLSetCurrentContext(ctx#1)  # OpenGLHelpers.swift:136
+worker: CVOpenGLTextureGetName(tex#1)  # OpenGLHelpers.swift:142
+worker: glBindTexture(0x84F5, glname#1)  # OpenGLHelpers.swift:143
+worker: glTexParameteri(0x84F5, 0x2800, 0x2601)  # OpenGLHelpers.swift:148-152
+worker: glTexParameteri(0x84F5, 0x2801, 0x2601)  # OpenGLHelpers.swift:153-157
+worker: glViewport(0, 0, 64, 48)  # OpenGLHelpers.swift:159
+worker: glGenFramebuffers(1)  # OpenGLHelpers.swift:162
+worker: glBindFramebuffer(0x8D40, fb#1)  # OpenGLHelpers.swift:163
+worker: glFramebufferTexture2D(0x8D40, 0x8CE0, 0x84F5, glname#1, 0)  # OpenGLHelpers.swift:168-174
+worker: glFramebufferRenderbuffer(0x8D40, 0x8D00, 0x8D41, rb#1)  # OpenGLHelpers.swift:176-181
+worker: glBindFramebuffer(0x8D40, fb#nil)  # OpenGLHelpers.swift:165 (defer)
+worker: glBindTexture(0x84F5, glname#nil)  # OpenGLHelpers.swift:145 (defer)
+worker: glGetError()  # OpenGLHelpers.swift:138 (defer) -> :257
+worker: CGLSetCurrentContext(ctx#nil)  # OpenGLHelpers.swift:139 (defer)
+#
+# --- TextureGLContext 2 ---
+worker: CFDictionaryCreate(1)  # OpenGLHelpers.swift:64-67 # port-choice: `as CFDictionary` bridging
+worker: CVPixelBufferCreate(alloc#nil, 64, 48, 0x42475241, dict#2)  # OpenGLHelpers.swift:69-76
+worker: CFRelease(dict#2)  # OpenGLHelpers.swift:64-76 # port-choice: ARC release of the bridged dictionary
+worker: CVOpenGLTextureCacheCreateTextureFromImage(alloc#nil, cache#1, pb#2, dict#nil)  # OpenGLHelpers.swift:88-94
+worker: CGLSetCurrentContext(ctx#1)  # OpenGLHelpers.swift:107
+worker: glGenRenderbuffers(1)  # OpenGLHelpers.swift:114
+worker: glBindRenderbuffer(0x8D41, rb#2)  # OpenGLHelpers.swift:115
+worker: glRenderbufferStorage(0x8D41, 0x88F0, 64, 48)  # OpenGLHelpers.swift:120-125
+worker: glBindRenderbuffer(0x8D41, rb#nil)  # OpenGLHelpers.swift:117 (defer)
+worker: glGetError()  # OpenGLHelpers.swift:109 (defer) -> :257
+worker: CGLSetCurrentContext(ctx#nil)  # OpenGLHelpers.swift:110 (defer)
+worker: CGLSetCurrentContext(ctx#1)  # OpenGLHelpers.swift:136
+worker: CVOpenGLTextureGetName(tex#2)  # OpenGLHelpers.swift:142
+worker: glBindTexture(0x84F5, glname#2)  # OpenGLHelpers.swift:143
+worker: glTexParameteri(0x84F5, 0x2800, 0x2601)  # OpenGLHelpers.swift:148-152
+worker: glTexParameteri(0x84F5, 0x2801, 0x2601)  # OpenGLHelpers.swift:153-157
+worker: glViewport(0, 0, 64, 48)  # OpenGLHelpers.swift:159
+worker: glGenFramebuffers(1)  # OpenGLHelpers.swift:162
+worker: glBindFramebuffer(0x8D40, fb#2)  # OpenGLHelpers.swift:163
+worker: glFramebufferTexture2D(0x8D40, 0x8CE0, 0x84F5, glname#2, 0)  # OpenGLHelpers.swift:168-174
+worker: glFramebufferRenderbuffer(0x8D40, 0x8D00, 0x8D41, rb#2)  # OpenGLHelpers.swift:176-181
+worker: glBindFramebuffer(0x8D40, fb#nil)  # OpenGLHelpers.swift:165 (defer)
+worker: glBindTexture(0x84F5, glname#nil)  # OpenGLHelpers.swift:145 (defer)
+worker: glGetError()  # OpenGLHelpers.swift:138 (defer) -> :257
+worker: CGLSetCurrentContext(ctx#nil)  # OpenGLHelpers.swift:139 (defer)
+#
+# --- TextureGLContext 3 ---
+worker: CFDictionaryCreate(1)  # OpenGLHelpers.swift:64-67 # port-choice: `as CFDictionary` bridging
+worker: CVPixelBufferCreate(alloc#nil, 64, 48, 0x42475241, dict#3)  # OpenGLHelpers.swift:69-76
+worker: CFRelease(dict#3)  # OpenGLHelpers.swift:64-76 # port-choice: ARC release of the bridged dictionary
+worker: CVOpenGLTextureCacheCreateTextureFromImage(alloc#nil, cache#1, pb#3, dict#nil)  # OpenGLHelpers.swift:88-94
+worker: CGLSetCurrentContext(ctx#1)  # OpenGLHelpers.swift:107
+worker: glGenRenderbuffers(1)  # OpenGLHelpers.swift:114
+worker: glBindRenderbuffer(0x8D41, rb#3)  # OpenGLHelpers.swift:115
+worker: glRenderbufferStorage(0x8D41, 0x88F0, 64, 48)  # OpenGLHelpers.swift:120-125
+worker: glBindRenderbuffer(0x8D41, rb#nil)  # OpenGLHelpers.swift:117 (defer)
+worker: glGetError()  # OpenGLHelpers.swift:109 (defer) -> :257
+worker: CGLSetCurrentContext(ctx#nil)  # OpenGLHelpers.swift:110 (defer)
+worker: CGLSetCurrentContext(ctx#1)  # OpenGLHelpers.swift:136
+worker: CVOpenGLTextureGetName(tex#3)  # OpenGLHelpers.swift:142
+worker: glBindTexture(0x84F5, glname#3)  # OpenGLHelpers.swift:143
+worker: glTexParameteri(0x84F5, 0x2800, 0x2601)  # OpenGLHelpers.swift:148-152
+worker: glTexParameteri(0x84F5, 0x2801, 0x2601)  # OpenGLHelpers.swift:153-157
+worker: glViewport(0, 0, 64, 48)  # OpenGLHelpers.swift:159
+worker: glGenFramebuffers(1)  # OpenGLHelpers.swift:162
+worker: glBindFramebuffer(0x8D40, fb#3)  # OpenGLHelpers.swift:163
+worker: glFramebufferTexture2D(0x8D40, 0x8CE0, 0x84F5, glname#3, 0)  # OpenGLHelpers.swift:168-174
+worker: glFramebufferRenderbuffer(0x8D40, 0x8D00, 0x8D41, rb#3)  # OpenGLHelpers.swift:176-181
+worker: glBindFramebuffer(0x8D40, fb#nil)  # OpenGLHelpers.swift:165 (defer)
+worker: glBindTexture(0x84F5, glname#nil)  # OpenGLHelpers.swift:145 (defer)
+worker: glGetError()  # OpenGLHelpers.swift:138 (defer) -> :257
+worker: CGLSetCurrentContext(ctx#nil)  # OpenGLHelpers.swift:139 (defer)
+# textureContexts.reinit(objects:skipCheckArgs:) (TextureHW.swift:131-150) makes no native call.

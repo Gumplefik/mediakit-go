@@ -1,0 +1,19 @@
+# HW frame: one VideoOutput._updateCallback with an unchanged size runs
+# texture.render(size) on the worker (VideoOutput.swift:175 ->
+# TextureHW.swift:157-191). Size 64x48. Every render must equal this.
+# Written by hand from media_kit commit 16ea556, not from the port's output.
+# Refs are numbered per frame in order of first use. TextureHW.swift and
+# gl/OpenGLHelpers.swift are under macos/media_kit_video/Sources/media_kit_video/plugin/.
+# Not traced: the GL calls mpv makes inside render (they go through
+# getProcAddress), and registry.textureFrameAvailable (VideoOutput.swift:176-180).
+#
+# textureContexts.nextAvailable() (TextureHW.swift:158) makes no native call.
+worker: CGLSetCurrentContext(ctx#1)  # TextureHW.swift:163
+worker: glBindFramebuffer(0x8D40, fb#1)  # TextureHW.swift:169
+worker: mpv_render_context_render(rc#1, OPENGL_FBO{fb#1,64,48,0}, INVALID)  # TextureHW.swift:174-186
+worker: glFlush()  # TextureHW.swift:188
+# textureContexts.pushAsReady (TextureHW.swift:190) makes no native call; the
+# defers run after it, the later one first.
+worker: glBindFramebuffer(0x8D40, fb#nil)  # TextureHW.swift:171 (defer)
+worker: glGetError()  # TextureHW.swift:165 (defer) -> OpenGLHelpers.swift:257
+worker: CGLSetCurrentContext(ctx#nil)  # TextureHW.swift:166 (defer)

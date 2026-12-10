@@ -1,0 +1,20 @@
+# mediakit-go
+
+A faithful Go port of the native video rendering core of [media_kit](https://github.com/media-kit/media-kit) (`media_kit_video`, commit `16ea556`). Names, steps, parameters and call order follow upstream.
+
+- **Platforms:** macOS is ported, with both the hardware path (OpenGL into an IOSurface-backed texture) and the software path (`MPV_RENDER_API_TYPE_SW`). Windows and Linux are stubs for now.
+- **Dependencies:** libmpv at run time, loaded through [purego](https://github.com/ebitengine/purego); no cgo.
+- **Docs:** the research is in `docs/research/`, and the port plan and report are in `docs/plans/`.
+
+## Tests
+
+```bash
+go test ./...
+go test -tags mediakit_trace ./...   # adds the golden call-sequence checks
+```
+
+Tests that need libmpv skip when it can't be loaded.
+
+## License
+
+MIT (`LICENSE`). The ported code comes from media_kit, which is MIT licensed; see `LICENSE.media_kit`.

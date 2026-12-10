@@ -1,0 +1,18 @@
+# SW frame: one VideoOutput._updateCallback with an unchanged size runs
+# texture.render(size) on the worker (VideoOutput.swift:175 ->
+# TextureSW.swift:110-153). Size 64x48. Every render must equal this.
+# Written by hand from media_kit commit 16ea556, not from the port's output.
+# Refs are numbered per frame in order of first use. TextureSW.swift is under
+# common/darwin/Classes/plugin/.
+# Not traced: registry.textureFrameAvailable (VideoOutput.swift:176-180).
+#
+# textureContexts.nextAvailable() (TextureSW.swift:111) makes no native call.
+worker: CVPixelBufferLockBaseAddress(pb#1, 0)  # TextureSW.swift:116-119
+worker: CVPixelBufferGetBytesPerRow(pb#1)  # TextureSW.swift:129
+worker: CVPixelBufferGetBaseAddress(pb#1)  # TextureSW.swift:130
+# SW_STRIDE is the value CVPixelBufferGetBytesPerRow returned (TextureSW.swift:129,
+# :139); for a 64-pixel BGRA row CoreVideo returns 256 (no padding) on this Mac.
+worker: mpv_render_context_render(rc#1, SW_SIZE{64,48}, SW_FORMAT{bgr0}, SW_STRIDE{256}, SW_POINTER{ptr#1}, INVALID)  # TextureSW.swift:127-150
+# textureContexts.pushAsReady (TextureSW.swift:152) makes no native call; the
+# defer runs after it.
+worker: CVPixelBufferUnlockBaseAddress(pb#1, 0)  # TextureSW.swift:120-125 (defer)

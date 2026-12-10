@@ -1,0 +1,14 @@
+# SW create: VideoOutput._init on the worker builds TextureSW
+# (VideoOutput.swift:106-118 -> TextureSW.swift:26-38), whose init makes no
+# native call and queues initMPV on main (TextureSW.swift:35-37). initMPV runs
+# on main before registerTextureId (VideoOutput.swift:121-126), which _init
+# queues after it.
+# Written by hand from media_kit commit 16ea556, not from the port's output.
+# Refs are numbered per phase in order of first use. TextureSW.swift is under
+# common/darwin/Classes/plugin/.
+# Not traced: the mpv client API (mpv_get_property in videoSize).
+#
+# TextureSW.swift:36 -> initMPV (TextureSW.swift:54-77)
+main: mpv_render_context_create(mpv#1, API_TYPE{sw}, INVALID)  # TextureSW.swift:55-65
+main: mpv_render_context_set_update_callback(rc#1, fn#1, cbctx#1)  # TextureSW.swift:67-76
+main: mpv_update_callback()  # TextureSW.swift:69 # port-choice: libmpv calls the update callback synchronously inside mpv_render_context_set_update_callback; the port's trampoline traces it on the calling thread

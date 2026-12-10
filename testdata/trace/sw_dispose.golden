@@ -1,0 +1,22 @@
+# SW dispose: VideoOutputManager.destroy drops the VideoOutput on main
+# (VideoOutputManager.swift:46-55); VideoOutput.deinit cancels the worker and
+# queues registry.unregisterTexture on main (VideoOutput.swift:65-70, 137-145).
+# TextureSW.deinit (TextureSW.swift:40-43) then runs on the thread that drops
+# the last reference to the texture (Flutter's, after unregister).
+# port-choice: that thread is a fresh goroutine locked to its OS thread, which
+# runs Close after Unregister ran on main; it has no trace role (other).
+# Written by hand from media_kit commit 16ea556, not from the port's output.
+# Refs are numbered per phase in order of first use. TextureSW.swift and
+# TextureSWContext.swift are under common/darwin/Classes/plugin/.
+#
+# TextureSW.swift:41 disposePixelBuffer -> textureContexts.reinit(objects: [])
+# (TextureSW.swift:106-108, SwappableObjectManager.swift:40-42) drops the three
+# contexts: available first, then ready, then current. Each
+# TextureSWContext.deinit (TextureSWContext.swift:12-14 -> :36-39) makes no
+# call; ARC then releases its pixelBuffer (TextureSWContext.swift:6).
+other: CFRelease(pb#1)  # TextureSWContext.swift:6 # port-choice: ARC release made explicit, after the deinit body; role other, see the header
+other: CFRelease(pb#2)  # TextureSWContext.swift:6 # port-choice: ARC release made explicit, after the deinit body; role other, see the header
+other: CFRelease(pb#3)  # TextureSWContext.swift:6 # port-choice: ARC release made explicit, after the deinit body; role other, see the header
+# TextureSW.swift:42 -> disposeMPV (TextureSW.swift:79-82)
+other: mpv_render_context_set_update_callback(rc#1, fn#nil, cbctx#nil)  # TextureSW.swift:80
+other: mpv_render_context_free(rc#1)  # TextureSW.swift:81
