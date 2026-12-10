@@ -4,7 +4,7 @@ A faithful Go port of the native video rendering core of [media_kit](https://git
 
 - **Platforms:** macOS is ported, with both the hardware path (OpenGL into an IOSurface-backed texture) and the software path (`MPV_RENDER_API_TYPE_SW`). Windows and Linux are stubs for now.
 - **Dependencies:** libmpv at run time, loaded through [purego](https://github.com/ebitengine/purego); no cgo.
-- **Docs:** the research is in `docs/research/`, and the port plan and report are in `docs/plans/`. The plan and report predate the move to this repository and still call the package `pkg/mediakit`.
+- **Docs:** an overview in Chinese is `docs/OVERVIEW.md`. The research is in `docs/research/`, and the port plan and report are in `docs/plans/`. The plan and report predate the move to this repository and still call the package `pkg/mediakit`.
 
 ## Layout
 
