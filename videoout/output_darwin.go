@@ -58,6 +58,7 @@ type Output struct {
 	force bool
 	// After a renderer switch, wait for mpv to supply a frame before redrawing.
 	waitFrame bool
+	retry     <-chan time.Time
 
 	jmu        sync.RWMutex // guards sending on jobs against closing it
 	jobsClosed bool
@@ -221,7 +222,6 @@ func hasVideoDecoders(h libmpv.Handle) bool {
 func (o *Output) renderLoop(done chan struct{}) {
 	runtime.LockOSThread()
 	defer close(done)
-	var retry <-chan time.Time
 	for {
 		select {
 		case f, ok := <-o.jobs:
@@ -231,19 +231,19 @@ func (o *Output) renderLoop(done chan struct{}) {
 			f()
 			continue
 		case <-o.wake:
-		case <-retry:
+		case <-o.retry:
+			o.retry = nil
 			o.force = true
 		}
-		retry = nil
 		if o.r == nil || o.halted {
 			continue
 		}
-		o.renderFrame(&retry)
+		o.renderFrame()
 	}
 }
 
 // renderFrame renders if mpv has a frame, or if retry fired.
-func (o *Output) renderFrame(retry *<-chan time.Time) {
+func (o *Output) renderFrame() {
 	newFrame, err := o.r.update()
 	if err == nil {
 		if !newFrame && (o.waitFrame || !o.force) {
@@ -253,17 +253,20 @@ func (o *Output) renderFrame(retry *<-chan time.Time) {
 		o.force = false
 		err = o.r.render()
 	}
+	// A real draw or an update error supersedes the old retry. An empty
+	// wake returned above and left it armed.
+	o.retry = nil
 	switch {
 	case err == nil:
 		o.fails = 0
 		o.notifyFrame()
 	case errors.Is(err, errBusy):
-		*retry = time.After(retryDelay)
+		o.retry = time.After(retryDelay)
 	default:
 		o.fails++
 		o.log.Warn("videoout: render failed", "path", o.r.path(), "consecutive", o.fails, "err", err)
 		if o.fails < failLimit {
-			*retry = time.After(retryDelay)
+			o.retry = time.After(retryDelay)
 			return
 		}
 		o.halted = true
@@ -313,6 +316,7 @@ func (o *Output) update() {
 
 // closeRenderer frees the renderer. Render thread.
 func (o *Output) closeRenderer() {
+	o.retry = nil
 	if o.r != nil {
 		o.r.close()
 		o.r = nil
@@ -367,9 +371,11 @@ func (o *Output) start(p Path) error {
 }
 
 func (o *Output) activateRenderer() {
+	sized := o.applied != (size{})
 	o.do(func() {
 		o.halted = false
-		o.redraw()
+		o.force = sized
+		o.update()
 	})
 }
 
