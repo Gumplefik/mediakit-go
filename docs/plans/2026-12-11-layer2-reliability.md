@@ -265,7 +265,11 @@ func (o *Output) Close() error             // 返回后可以安全 mpv_terminat
 - CGL 列出三个渲染器：Intel（registry `0x1000006da`）、AMD（`0x100000737`）和 Apple Software Renderer。前两个 registry ID 和 `ioreg` 里 GPU 的 id 一致，也就是 Metal 的 `registryID`，所以"按 registry ID 选 GPU"可以直接对上。
 - 像素格式有 3 个虚拟屏幕，**其中一个是软件渲染器**，尽管设了 `Accelerated`。切到它时渲染不报错，但画面全黑。所以：选 GPU 时只考虑硬件渲染器；如果发现当前渲染器不是硬件的，算作渲染失败，计入降级。
 - 播放中用 `CGLSetVirtualScreen` 在 Intel 和 AMD 之间来回切了两轮，每次都立刻正常出帧、颜色正确。
-- **没能测到"系统自动切换显卡"：** 这台机器现在由 AMD 驱动内置屏（`gpuswitch 2`，自动），所以用另一个进程强制切独显时没有任何变化，我们的上下文一直在 AMD 上正常渲染。要测"从核显切到独显"，需要系统先回到核显：关掉占用独显的应用，或者由你执行 `sudo pmset -a gpuswitch 0` 再恢复。T9 会把这项测试写成可以手动运行的形式；平时跑的是"播放中手动切虚拟屏幕"。
+- **从核显出发再测一次（同日，你切回核显后）：** 开始时屏幕由 Intel 驱动，AMD 是离线状态。
+  - 我们的上下文（允许离线渲染器）创建后，屏幕仍在 Intel 上，说明它不会把系统拉到独显。我们的上下文也落在 Intel 上。
+  - 另一个进程创建一个不允许离线渲染器的上下文并保持 6 秒。那个上下文落在了 AMD 上，但屏幕始终留在 Intel，系统没有真正切换显卡。可能是因为这个进程不是有窗口的 GUI 应用。在这段时间里，我们的上下文一直留在 Intel 上，每帧都正常、颜色正确。
+  - 结论：离屏的 GL 上下文不会跟着屏幕换 GPU，会一直留在创建时的那块上。所以显卡切换不会打断渲染；它的影响是 GL 和 Metal 可能各在一块 GPU 上，IOSurface 要跨 GPU 拷贝。这正是 `GPURegistryID` 和 `SetGPU` 要解决的，第三层在 Metal 设备变化时调用 `SetGPU` 即可。
+  - 仍然没有测到"屏幕真的切换显卡"那一刻。要触发它，可能需要一个请求独显的 GUI 应用，写进 T9 的手动测试项。
 
 **5. fence 的代价：很小。**
 - AMD，1920x1080 输出，60 帧取中位数：只 `glFlush` 约 0.26 ms，fence 加等待约 0.33 ms，`glFinish` 约 0.34 ms。每帧多大约 0.07 ms，而且是在渲染线程上。fence 等待返回的是 `GL_CONDITION_SATISFIED`。
