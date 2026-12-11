@@ -681,11 +681,10 @@ func (o *Output) Close() error {
 		<-o.controlDone
 		o.closeJobs()
 		<-o.renderDone
-		shutdown := errors.Is(o.Err(), ErrShutdown)
 		o.setPath(PathNone, ErrClosed)
 		o.notifier.requestStop()
 		o.frames.clear()
-		if o.opt.TerminateOnClose && !shutdown {
+		if o.opt.TerminateOnClose {
 			o.h.TerminateDestroy()
 		}
 		o.logQueue.stop(true)

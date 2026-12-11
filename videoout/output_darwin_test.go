@@ -466,6 +466,41 @@ func TestOutputTerminateOnClose(t *testing.T) {
 	e.l.assertNoLeaks(t)
 }
 
+func TestOutputTerminateOnCloseAfterQuit(t *testing.T) {
+	e := newOutEnv(t)
+	if err := e.open(Options{Mode: ModeSWOnly, TerminateOnClose: true}); err != nil {
+		t.Fatal(err)
+	}
+	held, err := e.h.CreateWeakClient("test-close-after-quit")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if held != 0 {
+			held.Destroy()
+		}
+	}()
+	if err := e.h.Command("quit"); err != nil {
+		t.Fatal(err)
+	}
+	awaitSignal(t, e.o.controlDone, "mpv shutdown event")
+	if !errors.Is(e.o.Err(), ErrShutdown) {
+		t.Fatalf("Err after quit = %v, want ErrShutdown", e.o.Err())
+	}
+	closed := make(chan struct{})
+	go func() { e.o.Close(); close(closed) }()
+	awaitSignal(t, e.o.notifier.quit, "Close reaching handle teardown")
+	select {
+	case <-closed:
+		t.Fatal("Close returned before mpv's remaining weak client was destroyed")
+	case <-time.After(100 * time.Millisecond):
+	}
+	held.Destroy()
+	held = 0
+	awaitSignal(t, closed, "owned mpv handle destroyed")
+	e.l.assertNoLeaks(t)
+}
+
 // Close from OnFrame, from OnPathChange, and many at once.
 func TestOutputCloseAnywhere(t *testing.T) {
 	t.Run("OnFrame", func(t *testing.T) {

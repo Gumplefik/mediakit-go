@@ -5,9 +5,9 @@
 // known problems kept. videoout does the same job without them:
 //
 //   - One Close: it returns once everything is released, after which the
-//     host may call mpv_terminate_destroy. If the host destroys mpv first,
-//     videoout still releases its render context in time (mpv would abort
-//     otherwise).
+//     host may call mpv_terminate_destroy, unless it passed ownership via
+//     TerminateOnClose. With a host-owned handle, videoout also releases its
+//     render context in time if the host destroys mpv first.
 //   - Failures are returned as errors; nothing exits the process.
 //   - It renders with OpenGL into IOSurface-backed pixel buffers (the HW
 //     path) and falls back to mpv's software renderer (the SW path) if that
@@ -89,8 +89,9 @@ type Options struct {
 	// error). Same goroutine as OnFrame. A startup notification may run
 	// before Open returns.
 	OnPathChange func(p Path, cause error)
-	// TerminateOnClose makes Close end with mpv_terminate_destroy on the
-	// handle, so the host has a single call to make.
+	// TerminateOnClose transfers responsibility for destroying the handle to
+	// the Output after a successful Open. The host must not destroy it.
+	// Close calls mpv_terminate_destroy even if mpv has received quit.
 	TerminateOnClose bool
 }
 
