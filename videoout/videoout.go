@@ -79,7 +79,9 @@ type Options struct {
 	// GPU chosen, fallbacks and their causes, render errors, teardown. Nil
 	// logs nothing. Records are delivered asynchronously, in order; a full
 	// queue (64 records) drops new ones. Close does not wait for the
-	// handler; records queued before it are still delivered.
+	// handler; records queued before it are still delivered. Only the
+	// handler's Enabled runs on videoout's threads: keep it fast, and do not
+	// call Close from it.
 	Logger *slog.Logger
 	// OnFrame is called when a new frame can be taken with CopyPixelBuffer.
 	// It runs on a goroutine of its own, never concurrently with itself or

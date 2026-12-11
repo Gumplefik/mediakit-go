@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -191,4 +192,46 @@ func TestSilentByDefault(t *testing.T) {
 	if got := strings.TrimSpace(string(out)); got != "PASS" {
 		t.Errorf("output without a Logger:\n%s", got)
 	}
+}
+
+type levelHandler struct {
+	slog.Handler
+	min     slog.Level
+	handled atomic.Int64
+}
+
+func (h *levelHandler) Enabled(_ context.Context, l slog.Level) bool { return l >= h.min }
+func (h *levelHandler) Handle(context.Context, slog.Record) error {
+	h.handled.Add(1)
+	return nil
+}
+func (h *levelHandler) WithAttrs([]slog.Attr) slog.Handler { return h }
+func (h *levelHandler) WithGroup(string) slog.Handler      { return h }
+
+// Records the host's handler would drop are not built or queued.
+func TestLogQueueAsksHostEnabled(t *testing.T) {
+	host := &levelHandler{Handler: slog.DiscardHandler, min: slog.LevelInfo}
+	log, q := newLogQueue(slog.New(host))
+	for range 100 {
+		log.Debug("videoout: dropped")
+	}
+	if n := len(q.q.ch); n != 0 {
+		t.Errorf("%d disabled records queued", n)
+	}
+	log.Info("videoout: kept")
+	q.stop(false)
+	waitFor(t, "enabled record", func() bool { return host.handled.Load() == 1 })
+}
+
+// A record logged after stop, through the logger or a derived one, is
+// dropped instead of panicking on the closed queue.
+func TestLogAfterStop(t *testing.T) {
+	host := &levelHandler{Handler: slog.DiscardHandler, min: slog.LevelDebug}
+	log, q := newLogQueue(slog.New(host))
+	derived := log.With("k", 1).WithGroup("g")
+	q.stop(true)
+	q.stop(true)
+	log.Info("videoout: after stop")
+	derived.Warn("videoout: after stop")
+	waitFor(t, "closed record", func() bool { return host.handled.Load() == 1 })
 }
