@@ -9,23 +9,31 @@ import (
 // out. It keeps a reference of its own, so the frame stays valid after the
 // renderer that drew it resized, fell back or closed.
 type frames struct {
-	nat *natives
-	mu  sync.Mutex
-	pb  uintptr
-	n   uint64 // frames published
+	nat  *natives
+	mu   sync.Mutex
+	pb   uintptr
+	w, h int
+	n    uint64 // frames published
 }
 
 // publish makes pb the current frame.
-func (f *frames) publish(pb uintptr) {
+func (f *frames) publish(pb uintptr, w, h int) {
 	f.nat.retain(pb)
 	f.mu.Lock()
 	old := f.pb
 	f.pb = pb
+	f.w, f.h = w, h
 	f.n++
 	f.mu.Unlock()
 	if old != 0 {
 		f.nat.release(old)
 	}
+}
+
+func (f *frames) size() (w, h int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.w, f.h
 }
 
 // copy returns the current frame +1 retained, or 0.
@@ -50,6 +58,7 @@ func (f *frames) clear() {
 	f.mu.Lock()
 	old := f.pb
 	f.pb = 0
+	f.w, f.h = 0, 0
 	f.mu.Unlock()
 	if old != 0 {
 		f.nat.release(old)

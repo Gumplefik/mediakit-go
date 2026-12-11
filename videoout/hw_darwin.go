@@ -325,7 +325,7 @@ func (r *hwRenderer) render() error {
 	if status != cgl.ALREADY_SIGNALED && status != cgl.CONDITION_SATISFIED {
 		return fmt.Errorf("waiting for the GPU to finish a frame: %#x", status)
 	}
-	r.frames.publish(b.pb)
+	r.frames.publish(b.pb, r.w, r.h)
 	return nil
 }
 

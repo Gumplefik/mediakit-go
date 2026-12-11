@@ -144,7 +144,7 @@ func (r *swRenderer) render() error {
 	if code < 0 {
 		return fmt.Errorf("mpv_render_context_render(sw): %s (%d)", libmpv.ErrorString(int(code)), code)
 	}
-	r.frames.publish(b.pb)
+	r.frames.publish(b.pb, r.w, r.h)
 	return nil
 }
 

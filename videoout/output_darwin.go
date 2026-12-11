@@ -77,7 +77,6 @@ type Output struct {
 	smu  sync.Mutex
 	path Path
 	err  error
-	size size
 	fixW int
 	fixH int
 
@@ -539,9 +538,6 @@ func (o *Output) resize(path Path) error {
 		return fmt.Errorf("resizing to %dx%d: %w", s.w, s.h, err)
 	}
 	o.applied = s
-	o.smu.Lock()
-	o.size = s
-	o.smu.Unlock()
 	return nil
 }
 
@@ -626,12 +622,9 @@ func (o *Output) Err() error {
 	return o.err
 }
 
-// Size returns the size of the frames now rendered, 0 x 0 before the first.
-func (o *Output) Size() (w, h int) {
-	o.smu.Lock()
-	defer o.smu.Unlock()
-	return o.size.w, o.size.h
-}
+// Size returns the dimensions of the latest published frame, or 0 x 0 if
+// no frame is available.
+func (o *Output) Size() (w, h int) { return o.frames.size() }
 
 // SetSize fixes the output size, as Options.Width and Height do; zero
 // follows the video. It applies asynchronously.
