@@ -41,9 +41,10 @@ type Output struct {
 	log *slog.Logger
 	nat *natives
 
-	frames *frames
-	jobs   chan func() // to the render thread
-	wake   chan struct{}
+	frames     *frames
+	jobs       chan func() // to the render thread
+	wake       chan struct{}
+	renderDone chan struct{}
 
 	// Render thread state.
 	r     renderer
@@ -122,6 +123,7 @@ func open(h libmpv.Handle, opt Options, nat *natives) (_ *Output, err error) {
 		nat:         nat,
 		jobs:        make(chan func()),
 		wake:        make(chan struct{}, 1),
+		renderDone:  make(chan struct{}),
 		saved:       map[string]string{},
 		controlDone: make(chan struct{}),
 		fixW:        max(opt.Width, 0),
@@ -132,20 +134,21 @@ func open(h libmpv.Handle, opt Options, nat *natives) (_ *Output, err error) {
 
 	o.c, err = h.CreateWeakClient("videoout")
 	if err != nil {
-		o.notifier.stop()
+		o.notifier.requestStop()
+		o.notifier.wait()
 		return nil, fmt.Errorf("videoout: %w", err)
 	}
 	o.cLive = true
-	renderDone := make(chan struct{})
-	go o.renderLoop(renderDone)
+	go o.renderLoop(o.renderDone)
 	defer func() {
 		if err != nil {
 			o.do(o.closeRenderer)
 			o.closeJobs()
-			<-renderDone
+			<-o.renderDone
 			o.restore()
 			o.destroyClient()
-			o.notifier.stop()
+			o.notifier.requestStop()
+			o.notifier.wait()
 		}
 	}()
 
@@ -173,7 +176,7 @@ func open(h libmpv.Handle, opt Options, nat *natives) (_ *Output, err error) {
 		return nil, fmt.Errorf("videoout: %w", err)
 	}
 	o.setPath(o.r.path(), nil)
-	go o.controlLoop(renderDone)
+	go o.controlLoop()
 	return o, nil
 }
 
@@ -390,7 +393,7 @@ func (o *Output) destroyClient() {
 }
 
 // controlLoop is the control goroutine.
-func (o *Output) controlLoop(renderDone chan struct{}) {
+func (o *Output) controlLoop() {
 	defer close(o.controlDone)
 	for {
 		ev := o.c.WaitEvent(-1)
@@ -637,15 +640,19 @@ func (o *Output) Close() error {
 		o.cmu.Unlock()
 		<-o.controlDone
 		o.closeJobs()
+		<-o.renderDone
 		shutdown := errors.Is(o.Err(), ErrShutdown)
 		o.setPath(PathNone, ErrClosed)
-		o.notifier.stop()
+		o.notifier.requestStop()
 		o.frames.clear()
 		if o.opt.TerminateOnClose && !shutdown {
 			o.h.TerminateDestroy()
 		}
 		o.log.Info("videoout: closed")
 	})
+	// An external closer must not hold closeOnce while joining a callback
+	// that might itself be trying to Close.
+	o.notifier.wait()
 	return nil
 }
 
@@ -720,6 +727,11 @@ func (n *notifier) loop() {
 		n.paths, n.frame = nil, false
 		n.nmu.Unlock()
 		for _, e := range paths {
+			select {
+			case <-n.quit:
+				return
+			default:
+			}
 			n.onPath(e.p, e.err)
 		}
 		if frame {
@@ -733,14 +745,11 @@ func (n *notifier) loop() {
 	}
 }
 
-// stop ends the notify goroutine and waits for it, unless called from it
-// (Close from a callback): then the callback in progress is the last.
-func (n *notifier) stop() {
-	select {
-	case <-n.quit:
-	default:
-		close(n.quit)
-	}
+// requestStop is called once, by Close or by a failed Open.
+func (n *notifier) requestStop() { close(n.quit) }
+
+// wait joins the notifier unless Close was called from its own callback.
+func (n *notifier) wait() {
 	if goid() != n.gid.Load() {
 		<-n.done
 	}

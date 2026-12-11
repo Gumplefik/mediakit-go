@@ -417,6 +417,52 @@ func TestOutputCloseAnywhere(t *testing.T) {
 	})
 }
 
+func TestOutputConcurrentCloseFromCallback(t *testing.T) {
+	for _, callback := range []string{"frame", "path"} {
+		t.Run(callback, func(t *testing.T) {
+			e := newOutEnv(t)
+			entered, resume := make(chan struct{}), make(chan struct{})
+			inside, outside := make(chan struct{}), make(chan struct{})
+			call := func() {
+				close(entered)
+				<-resume
+				e.o.Close()
+				close(inside)
+			}
+			opt := Options{Mode: ModeSWOnly}
+			if callback == "frame" {
+				opt.OnFrame = call
+			} else {
+				opt.OnPathChange = func(Path, error) { call() }
+			}
+			if err := e.open(opt); err != nil {
+				t.Fatal(err)
+			}
+			if callback == "frame" {
+				e.o.notifyFrame()
+			} else {
+				e.o.notifyPath(PathSW, nil)
+			}
+			awaitSignal(t, entered, "callback entry")
+			go func() { e.o.Close(); close(outside) }()
+			awaitSignal(t, e.o.notifier.quit, "external Close requesting notifier stop")
+			close(resume)
+			awaitSignal(t, inside, "Close in callback")
+			awaitSignal(t, outside, "external Close")
+			e.finish()
+		})
+	}
+}
+
+func awaitSignal(t *testing.T, ch <-chan struct{}, what string) {
+	t.Helper()
+	select {
+	case <-ch:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for %s", what)
+	}
+}
+
 // A frame the host holds outlives Close and mpv.
 func TestOutputFrameOutlivesClose(t *testing.T) {
 	e := newOutEnv(t)
