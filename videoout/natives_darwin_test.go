@@ -213,6 +213,13 @@ func (l *ledger) instrument(base *natives) *natives {
 		}
 		return base.lockBase(pb)
 	}
+	n.unlockBase = func(pb uintptr) int32 {
+		code := base.unlockBase(pb)
+		if l.call("unlockBase") && code == 0 {
+			return -6660
+		}
+		return code
+	}
 
 	n.renderCreate = func(h libmpv.Handle, params []libmpv.RenderParam) (libmpv.RenderContext, int32) {
 		api := renderAPI(params)

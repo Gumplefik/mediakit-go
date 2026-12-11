@@ -166,7 +166,7 @@ func TestSWResizeFails(t *testing.T) {
 }
 
 func TestSWRenderFailures(t *testing.T) {
-	for _, op := range []string{"renderRender:sw", "lockBase"} {
+	for _, op := range []string{"renderRender:sw", "lockBase", "unlockBase"} {
 		t.Run(op, func(t *testing.T) {
 			e := newSWEnv(t)
 			if err := e.create(); err != nil {

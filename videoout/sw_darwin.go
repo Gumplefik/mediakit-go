@@ -140,9 +140,12 @@ func (r *swRenderer) render() error {
 		// The bgr0 format does not set alpha, but the CVPixelBuffer is BGRA.
 		rotateBGRA(base, stride, dst, dstStride, rw, rh, r.rot)
 	}
-	r.nat.unlockBase(b.pb)
+	unlockCode := r.nat.unlockBase(b.pb)
 	if code < 0 {
 		return fmt.Errorf("mpv_render_context_render(sw): %s (%d)", libmpv.ErrorString(int(code)), code)
+	}
+	if unlockCode != 0 {
+		return fmt.Errorf("CVPixelBufferUnlockBaseAddress: %d", unlockCode)
 	}
 	r.frames.publish(b.pb, r.w, r.h)
 	return nil
