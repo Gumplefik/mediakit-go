@@ -95,3 +95,36 @@ mygo 的引擎接口（`ui/video/engine`）不变，mygo 不改，listening-mcp 
 1. 这一层要改 mygo-mpv（之前的规则是不碰它）。mygo 和 listening-mcp 仍然不碰。
 2. 决定 1：两条路径都失败时直接 `Failed`，不保留 mygo-mpv 自己的软件渲染。
 3. mygo-mpv 在 `main` 上直接做、本地提交、不 push，和前两层一样。
+
+## 七、T0 结果（2026-12-12）
+
+原型在 scratchpad 的 mygo-mpv 副本里（把 `frame_darwin.go` 的渲染 goroutine 换成 `videoout`，去掉 `hwdec=auto-copy`），没有进任何仓库。环境：MacBookPro16,1（Intel UHD 630 + AMD Radeon Pro 5300M），macOS 15.8.3，MacPorts libmpv 0.42。
+
+**1. mygo 的 Metal 渲染器能直接显示 videoout 的缓冲：通过。**
+- 用 mygo 的 `render.Still`（`Renderer: GPU`，走真实的 Metal 渲染器和 `CVMetalTextureCache`）渲染 `ui.Video`，与直接从 CPU 读同一个缓冲的结果对比。
+- HW 和 SW 两条路径、`quadrants.mkv` 和 `quadrants_rot90.mp4` 两个文件，四个象限的颜色全部一致；rot90 文件两条路径都是转正后的 48x64。
+
+**2. GPU 一致：通过。**
+- `MTLCreateSystemDefaultDevice().registryID` 是 `0x100000737`（AMD），传给 `GPURegistryID` 后 videoout 选中的也是 AMD（"AMD Radeon Pro 5300M OpenGL Engine"）。GL 和 Metal 在同一块 GPU 上，没有跨 GPU 拷贝。
+- 在这台机器上，未打包的进程里默认 Metal 设备是独显。
+
+**3. 撕裂和半帧：没有发现。**
+- 1080p60 的测试片，每帧换一种纯色（红、绿、蓝轮换）。播放 15 秒，同时用 Metal 渲染约 1260 次，每次取 15 个点。
+- HW 和 SW 都是：0 次混色、0 次偏色。三种颜色出现次数基本相同（HW 415/427/420）。mpv 15 秒渲染约 840 帧（约 56 帧/秒），丢 1 到 5 帧。
+- 说明 fence 对 Metal 读者够用。人眼看窗口留到 T6。
+
+**4. CPU 粗测（`examples/play`，1080p30 testsrc2 H.264，无音轨，窗口 640x480，取 20 秒平均，100% 等于一个核）：**
+
+| 版本 | CPU |
+|---|---|
+| 现在的 mygo-mpv（软件渲染） | 63% |
+| 原型，HW 路径（默认） | 37% |
+| 原型，强制 SW 路径 | 65% |
+
+HW 路径少了约 40%。SW 路径和现在基本相同，符合预期（做的是同一件事，外加一遍补 alpha）。更细的对比留到 T6。
+
+**对后面任务的影响**
+- mygo-mpv 的 `internal/cv` 在第一次 `NewPool` 时才绑定符号；换掉 `cv.Pool` 后要显式绑定（T2）。
+- `render.Still` 第一两次渲染时播放器还没把帧交出来，测试要重试到出现画面为止。
+- 现有的 `frame_darwin_test.go` 依赖旧实现的 `getBuffer` 钩子，T4 要按新实现改写。
+- 结论：计划不用改，按 T1 开始。
