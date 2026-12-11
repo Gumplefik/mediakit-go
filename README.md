@@ -67,7 +67,7 @@ if pb := out.CopyPixelBuffer(); pb != 0 {
 | SW 路径不旋转 | SW 路径设 `video-rotate=no`，按 `demux-rotation` 在 CPU 上旋转（1080p 约 2.7 ms），输出与 HW 一样是正的 |
 | 只用 `glFlush` | 发布前 `glFenceSync` + `glClientWaitSync`（1 秒超时，超时算一次渲染失败） |
 | 每帧在 main 上 `Sync`、渲染线程调 `mpv_get_property` | 没有主线程同步；渲染线程只调 render API、OpenGL、CoreVideo；属性在控制 goroutine 上读 |
-| 打印到 stdout | 通过 `Options.Logger`（`*slog.Logger`）异步发送日志。队列满或关闭时可能丢弃排队日志，`Close` 无需等待宿主的日志处理器 |
+| 打印到 stdout | 通过 `Options.Logger`（`*slog.Logger`）异步发送日志。队列满（64 条）时丢弃新日志；`Close` 不等宿主的日志处理器，已排队的日志在关闭后照常送达 |
 
 **线程。** 每个 Output 有渲染线程（锁定 OS 线程，只做渲染）、控制 goroutine（自带一个 mpv 弱客户端，监听 `video-out-params`、设置属性、执行降级和关闭）和通知 goroutine（串行调用 `OnFrame`、`OnPathChange`，合并堆积的帧通知）。提供 logger 时会另开 goroutine 发送日志。所有方法都可并发调用，`Close` 可以在回调或日志处理器里调用。启动降级的 `OnPathChange` 可能在 `Open` 返回前执行，处理时使用回调参数。
 

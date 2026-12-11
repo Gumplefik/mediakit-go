@@ -53,19 +53,12 @@ func (h *queuedHandler) WithGroup(name string) slog.Handler {
 	return &queuedHandler{Handler: h.Handler.WithGroup(name), queue: h.queue}
 }
 
-// stop runs once after all producers have exited. Drop the backlog without
-// waiting for an in-flight host handler. It may itself be calling Close.
+// stop runs once after all producers have exited. It does not wait for the
+// host handler, which may itself be calling Close: the drain goroutine
+// delivers the backlog and then ends.
 func (h *queuedHandler) stop(closed bool) {
 	if h == nil {
 		return
-	}
-	for {
-		select {
-		case <-h.queue:
-			continue
-		default:
-		}
-		break
 	}
 	if closed {
 		h.Handle(context.Background(), slog.NewRecord(time.Now(), slog.LevelInfo, "videoout: closed", 0))

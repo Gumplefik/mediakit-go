@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // recorder is a slog.Handler that keeps every record.
@@ -106,6 +107,36 @@ func TestLoggerCanCloseOutput(t *testing.T) {
 			e.finish()
 		})
 	}
+}
+
+// Records queued before Close still reach a slow handler: the failure that
+// made the host close is the one record it must not lose.
+func TestCloseKeepsLogBacklog(t *testing.T) {
+	e := newOutEnv(t)
+	rec := &recorder{}
+	slow := callbackHandler{Handler: slog.DiscardHandler, onRecord: func(r slog.Record) {
+		time.Sleep(20 * time.Millisecond)
+		rec.Handle(context.Background(), r)
+	}}
+	closed := make(chan struct{})
+	opt := Options{Logger: slog.New(slow), OnPathChange: func(p Path, _ error) {
+		if p == PathNone {
+			e.o.Close()
+			close(closed)
+		}
+	}}
+	if err := e.open(opt); err != nil {
+		t.Fatal(err)
+	}
+	load(t, e.h, true, "mediakit", "quadrants.mkv")
+	e.n.release(e.waitFrame(64, 48))
+	e.l.failOn("createPixelBuffer", e.l.count("createPixelBuffer")+1, -1)
+	e.o.SetSize(66, 50)
+	awaitSignal(t, closed, "Close from OnPathChange(PathNone)")
+	for _, parts := range [][]string{{"ERROR", "no renderer left"}, {"INFO", "closed"}} {
+		waitFor(t, strings.Join(parts, " "), func() bool { return rec.contains(parts...) })
+	}
+	e.finish()
 }
 
 func TestCloseDoesNotWaitForLogger(t *testing.T) {
