@@ -1,31 +1,70 @@
 package videoout
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/Gumplefik/mediakit-go/internal/testutil"
 )
 
+var formatMatrixFiles = [...]string{
+	"avi_mjpeg_pcm.avi",
+	"mkv_h264_aac.mkv",
+	"mkv_hevc_aac.mkv",
+	"mp4_vp9_opus.mp4",
+	"ts_hevc_aac.ts",
+	"webm_av1_opus.webm",
+	"webm_vp9_opus.webm",
+}
+
+func checkFormatMatrixFixtures(dir fs.FS) error {
+	for _, name := range formatMatrixFiles {
+		info, err := fs.Stat(dir, name)
+		if err != nil {
+			return fmt.Errorf("matrix fixture %s: %w", name, err)
+		}
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("matrix fixture %s is not a regular file", name)
+		}
+	}
+	return nil
+}
+
+func TestFormatMatrixMissingFixture(t *testing.T) {
+	const missing = "ts_hevc_aac.ts"
+	dir := fstest.MapFS{}
+	for _, name := range formatMatrixFiles {
+		if name != missing {
+			dir[name] = &fstest.MapFile{Data: []byte("fixture")}
+		}
+	}
+	if err := checkFormatMatrixFixtures(dir); !errors.Is(err, fs.ErrNotExist) || !strings.Contains(err.Error(), missing) {
+		t.Fatalf("fixture check = %v, want missing %s", err, missing)
+	}
+}
+
 // Every container and codec of testdata/matrix plays on both paths.
 func TestFormatMatrix(t *testing.T) {
-	entries, err := os.ReadDir(testutil.TestdataPath("matrix"))
-	if err != nil {
+	if err := checkFormatMatrixFixtures(os.DirFS(testutil.TestdataPath("matrix"))); err != nil {
 		t.Fatal(err)
 	}
-	for _, ent := range entries {
+	for _, file := range formatMatrixFiles {
 		for _, mode := range []Mode{ModeHWOnly, ModeSWOnly} {
-			name := ent.Name() + "/" + map[Mode]string{ModeHWOnly: "hw", ModeSWOnly: "sw"}[mode]
+			name := file + "/" + map[Mode]string{ModeHWOnly: "hw", ModeSWOnly: "sw"}[mode]
 			t.Run(name, func(t *testing.T) {
 				e := newOutEnv(t)
 				if err := e.open(Options{Mode: mode}); err != nil {
 					t.Fatal(err)
 				}
-				dw, dh, _ := load(t, e.h, false, "matrix", ent.Name())
+				dw, dh, _ := load(t, e.h, false, "matrix", file)
 				pb := e.waitFrame(int(dw), int(dh))
 				e.n.release(pb)
 				hwdec, _ := e.h.GetPropertyString("hwdec-current")
