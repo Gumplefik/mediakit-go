@@ -2,7 +2,6 @@ package videoout
 
 import (
 	"sync"
-	"sync/atomic"
 	"testing"
 
 	"github.com/Gumplefik/mediakit-go/internal/libmpv"
@@ -13,12 +12,17 @@ func TestSizeTracksPublishedFrame(t *testing.T) {
 	started, resume := make(chan struct{}), make(chan struct{})
 	release := sync.OnceFunc(func() { close(resume) })
 	defer release()
-	var blockNext atomic.Bool
+	blockNewSize := sync.OnceFunc(func() {
+		close(started)
+		<-resume
+	})
 	render := e.n.renderRender
 	e.n.renderRender = func(ctx libmpv.RenderContext, params []libmpv.RenderParam) int32 {
-		if blockNext.Swap(false) {
-			close(started)
-			<-resume
+		for _, p := range params {
+			if p.Type == libmpv.RenderParamSWSize && *(*[2]int32)(p.Data) == [2]int32{80, 60} {
+				blockNewSize()
+				break
+			}
 		}
 		return render(ctx, params)
 	}
@@ -27,7 +31,6 @@ func TestSizeTracksPublishedFrame(t *testing.T) {
 	}
 	load(t, e.h, true, "mediakit", "quadrants.mkv")
 	e.n.release(e.waitFrame(64, 48))
-	blockNext.Store(true)
 	e.o.SetSize(80, 60)
 	applied := make(chan struct{})
 	e.o.post(func() { close(applied) })
