@@ -27,7 +27,11 @@ func testLogger() *slog.Logger {
 // is not installed.
 func loadForTest(t *testing.T) {
 	t.Helper()
-	if err := libmpv.Load(); errors.Is(err, libmpv.ErrNotFound) {
+	var paths []string
+	if p := os.Getenv("VIDEOOUT_LIBMPV"); p != "" {
+		paths = []string{p} // another build, such as media_kit's
+	}
+	if err := libmpv.Load(paths...); errors.Is(err, libmpv.ErrNotFound) {
 		t.Skipf("libmpv not installed: %v", err)
 	} else if err != nil {
 		t.Fatalf("libmpv is installed but could not be loaded: %v", err)

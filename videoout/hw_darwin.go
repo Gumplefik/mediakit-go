@@ -40,7 +40,7 @@ type hwBuffer struct {
 
 // hwRenderer is the HW path: mpv's OpenGL renderer on a CGL context of its
 // own, drawing into IOSurface-backed pixel buffers. It is layer 1's
-// TextureHW with every failure returned, the texture cache flushed on
+// TextureHW with every failure returned, the texture cache replaced on
 // resize, a fence before a frame is published, and a choice of GPU.
 type hwRenderer struct {
 	nat    *natives
@@ -170,15 +170,26 @@ func (r *hwRenderer) resize(w, h, _ int) error {
 	if w == r.w && h == r.h && len(r.bufs) > 0 {
 		return nil
 	}
-	r.nat.setCurrentContext(r.ctx)
-	defer r.nat.setCurrentContext(0)
+	n := r.nat
+	n.setCurrentContext(r.ctx)
+	defer n.setCurrentContext(0)
+	// Each size gets a texture cache of its own. A cache keeps memory for
+	// every texture it ever made, even released and flushed (about one
+	// buffer's worth each; 300 resizes held 100 MB), until the cache
+	// itself is released. Layer 1 also kept the IOSurfaces themselves,
+	// as it never flushed.
+	cache, code := n.createTextureCache(r.ctx, r.pix)
+	if code != 0 || cache == 0 {
+		return fmt.Errorf("CVOpenGLTextureCacheCreate: %d", code)
+	}
 	bufs := make([]*hwBuffer, 0, buffersPerSize)
 	for range buffersPerSize {
-		b, err := r.newBuffer(w, h)
+		b, err := r.newBuffer(cache, w, h)
 		if err != nil {
 			for _, b := range bufs {
 				r.freeBuffer(b)
 			}
+			n.release(cache)
 			return err
 		}
 		bufs = append(bufs, b)
@@ -186,16 +197,16 @@ func (r *hwRenderer) resize(w, h, _ int) error {
 	for _, b := range r.bufs {
 		r.freeBuffer(b)
 	}
-	// The cache keeps the IOSurface of every texture it made until it is
-	// flushed (layer 1's leak); the old textures are released now.
-	r.nat.flushTextureCache(r.cache)
+	n.flushTextureCache(r.cache)
+	n.release(r.cache)
+	r.cache = cache
 	r.bufs, r.w, r.h, r.next = bufs, w, h, 0
 	r.log.Debug("videoout: HW buffers resized", "width", w, "height", h)
 	return nil
 }
 
 // newBuffer makes one buffer. The context is current.
-func (r *hwRenderer) newBuffer(w, h int) (_ *hwBuffer, err error) {
+func (r *hwRenderer) newBuffer(cache uintptr, w, h int) (_ *hwBuffer, err error) {
 	n := r.nat
 	b := &hwBuffer{}
 	defer func() {
@@ -207,7 +218,7 @@ func (r *hwRenderer) newBuffer(w, h int) (_ *hwBuffer, err error) {
 	if b.pb, code = n.createPixelBuffer(w, h); code != 0 || b.pb == 0 {
 		return nil, fmt.Errorf("CVPixelBufferCreate(%dx%d): %d", w, h, code)
 	}
-	if b.tex, code = n.createTexture(r.cache, b.pb); code != 0 || b.tex == 0 {
+	if b.tex, code = n.createTexture(cache, b.pb); code != 0 || b.tex == 0 {
 		return nil, fmt.Errorf("CVOpenGLTextureCacheCreateTextureFromImage: %d", code)
 	}
 	b.rb = n.genRenderbuffer()
