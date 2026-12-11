@@ -84,8 +84,10 @@ type Options struct {
 	// It runs on a goroutine of its own, never concurrently with itself or
 	// OnPathChange; calls that would queue up are merged into one.
 	OnFrame func()
-	// OnPathChange is called after a fallback (to PathSW, with its cause)
-	// or a failure (PathNone, with Err's error). Same goroutine as OnFrame.
+	// OnPathChange is called after a fallback (to PathSW, with its cause),
+	// including at Open, or an active Output's failure (PathNone, with Err's
+	// error). Same goroutine as OnFrame. A startup notification may run
+	// before Open returns.
 	OnPathChange func(p Path, cause error)
 	// TerminateOnClose makes Close end with mpv_terminate_destroy on the
 	// handle, so the host has a single call to make.

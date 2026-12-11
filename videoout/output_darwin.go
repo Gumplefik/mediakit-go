@@ -150,6 +150,7 @@ func open(h libmpv.Handle, opt Options, nat *natives) (_ *Output, err error) {
 			o.do(o.closeRenderer)
 			o.closeJobs()
 			<-o.renderDone
+			o.frames.clear()
 			o.restore()
 			o.destroyClient()
 			o.notifier.requestStop()
@@ -181,6 +182,10 @@ func open(h libmpv.Handle, opt Options, nat *natives) (_ *Output, err error) {
 		return nil, fmt.Errorf("videoout: %w", err)
 	}
 	o.setPath(o.r.path(), nil)
+	if errHW != nil {
+		o.notifyPath(PathSW, errHW)
+	}
+	o.activateRenderer()
 	go o.controlLoop()
 	opened = true
 	return o, nil
@@ -327,14 +332,14 @@ func (o *Output) createRenderer(p Path) error {
 			o.r = r
 		}
 	}
-	o.fails, o.halted = 0, false
+	o.fails, o.halted, o.force = 0, true, false
 	return err
 }
 
 // ---- control ----
 
-// start sets p's properties and creates its renderer. Control goroutine
-// (or Open, before it starts).
+// start prepares a candidate without rendering or announcing it. Control
+// goroutine (or Open, before it starts).
 func (o *Output) start(p Path) error {
 	hwdec := o.opt.Hwdec
 	if hwdec == "" {
@@ -352,8 +357,18 @@ func (o *Output) start(p Path) error {
 		return fmt.Errorf("%s: %w", p, err)
 	}
 	o.applied = size{}
-	o.applySize()
+	if err := o.resize(p); err != nil {
+		o.do(o.closeRenderer)
+		return fmt.Errorf("%s: %w", p, err)
+	}
 	return nil
+}
+
+func (o *Output) activateRenderer() {
+	o.do(func() {
+		o.halted = false
+		o.redraw()
+	})
 }
 
 // setProp sets an mpv property, saving its first value for restore.
@@ -464,6 +479,16 @@ func (o *Output) readParams() {
 // applySize resizes the renderer to the size the parameters and options
 // ask for, if it changed.
 func (o *Output) applySize() {
+	p := o.Path()
+	if p == PathNone {
+		return
+	}
+	if err := o.resize(p); err != nil {
+		o.pathFailed(p, err)
+	}
+}
+
+func (o *Output) resize(path Path) error {
 	p := o.params
 	o.smu.Lock()
 	fixW, fixH := o.fixW, o.fixH
@@ -480,14 +505,14 @@ func (o *Output) applySize() {
 	}
 	// Without the video's size only a fully fixed size can be used.
 	if (p.dw <= 0 || p.dh <= 0) && (fixW <= 0 || fixH <= 0) {
-		return
+		return nil
 	}
 	s := size{w, h, 0}
-	if o.Path() == PathSW {
+	if path == PathSW {
 		s.rot = p.rot // the HW path's OpenGL renderer rotates itself
 	}
 	if s == o.applied {
-		return
+		return nil
 	}
 	var err error
 	o.do(func() {
@@ -503,15 +528,13 @@ func (o *Output) applySize() {
 		// Buffers of this size cannot be made on this path: no frame
 		// can be drawn, so the path has failed.
 		o.log.Warn("videoout: resize failed", "width", s.w, "height", s.h, "err", err)
-		if p := o.Path(); p != PathNone {
-			o.pathFailed(p, fmt.Errorf("resizing to %dx%d: %w", s.w, s.h, err))
-		}
-		return
+		return fmt.Errorf("resizing to %dx%d: %w", s.w, s.h, err)
 	}
 	o.applied = s
 	o.smu.Lock()
 	o.size = s
 	o.smu.Unlock()
+	return nil
 }
 
 // pathFailed handles a renderer that failed failLimit times in a row:
@@ -526,6 +549,11 @@ func (o *Output) pathFailed(p Path, cause error) {
 		return
 	}
 	o.log.Warn("videoout: HW path failed, falling back to SW", "err", cause)
+	// The software path applies the file's rotation itself. Read it while
+	// the old track is still selected, before sizing the SW candidate.
+	if rotation, err := o.c.GetInt64("current-tracks/video/demux-rotation"); err == nil {
+		o.params.rot = normRotation(rotation)
+	}
 	// Detach the video track before freeing an active context. Otherwise mpv
 	// treats the lost video output as a track error and can unload the file.
 	vid, err := o.c.GetPropertyString("vid")
@@ -540,13 +568,9 @@ func (o *Output) pathFailed(p Path, cause error) {
 		o.fail(fmt.Errorf("%w: hw: %w; detaching video: %w", ErrNoRenderer, cause, err))
 		return
 	}
-	o.setPath(PathSW, nil) // readParams and applySize see the new path
 	if err := o.start(PathSW); err != nil {
 		o.fail(fmt.Errorf("%w: hw: %w; %w", ErrNoRenderer, cause, err))
 		return
-	}
-	if o.Path() != PathSW {
-		return // the SW path failed too, while starting
 	}
 	if vid != "" && vid != "no" {
 		if err := o.c.SetPropertyString("vid", vid); err != nil {
@@ -555,7 +579,9 @@ func (o *Output) pathFailed(p Path, cause error) {
 			return
 		}
 	}
+	o.setPath(PathSW, nil)
 	o.notifyPath(PathSW, cause)
+	o.activateRenderer()
 }
 
 // fail puts the Output in the failed state.

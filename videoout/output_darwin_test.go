@@ -160,6 +160,10 @@ func TestOutputFallbackAtOpen(t *testing.T) {
 			if e.o.Path() != PathSW {
 				t.Fatalf("path %v", e.o.Path())
 			}
+			waitFor(t, "startup fallback notification", func() bool { return len(e.pathEvents()) == 1 })
+			if ev := e.pathEvents()[0]; ev.p != PathSW || ev.err == nil || !strings.Contains(ev.err.Error(), "hw:") {
+				t.Errorf("startup fallback = %+v", ev)
+			}
 			load(t, e.h, true, "mediakit", "quadrants_rot90.mp4")
 			pb := e.waitFrame(48, 64)
 			checkQuadrants(t, pb, 48, 64, [4]rgb{green, white, red, blue})
@@ -167,6 +171,60 @@ func TestOutputFallbackAtOpen(t *testing.T) {
 			e.finish()
 		})
 	}
+}
+
+func TestOutputFixedSizeAtOpen(t *testing.T) {
+	for _, bothFail := range []bool{false, true} {
+		name := "SW succeeds"
+		if bothFail {
+			name = "both fail"
+		}
+		t.Run(name, func(t *testing.T) {
+			e := newOutEnv(t)
+			e.l.failOn("createTexture", 1, -1)
+			if bothFail {
+				// HW gets the first pixel buffer, SW fails on its first.
+				e.l.failOn("createPixelBuffer", 2, -1)
+			}
+			err := e.open(Options{Width: 64, Height: 48})
+			if bothFail {
+				if !errors.Is(err, ErrNoRenderer) || e.o != nil || !strings.Contains(err.Error(), "hw: resizing") || !strings.Contains(err.Error(), "sw: resizing") {
+					t.Fatalf("Open = %p, %v; want both resize errors", e.o, err)
+				}
+				if len(e.pathEvents()) != 0 {
+					t.Errorf("path events on failed Open: %v", e.pathEvents())
+				}
+			} else {
+				if err != nil || e.o.Path() != PathSW {
+					t.Fatalf("Open = %p, %v; want SW", e.o, err)
+				}
+				waitFor(t, "resize fallback notification", func() bool { return len(e.pathEvents()) == 1 })
+				if ev := e.pathEvents()[0]; ev.p != PathSW || ev.err == nil || !strings.Contains(ev.err.Error(), "hw: resizing") {
+					t.Errorf("resize fallback = %+v", ev)
+				}
+			}
+			e.finish()
+		})
+	}
+}
+
+func TestOutputFailedRuntimeFallbackOnlyReportsFinalPath(t *testing.T) {
+	e := newOutEnv(t)
+	if err := e.open(Options{}); err != nil {
+		t.Fatal(err)
+	}
+	load(t, e.h, true, "mediakit", "quadrants_rot90.mp4")
+	e.n.release(e.waitFrame(48, 64))
+	e.l.failOn("createPixelBuffer", e.l.count("createPixelBuffer")+1, -1)
+	e.o.SetSize(66, 50)
+	waitFor(t, "failed fallback notification", func() bool { return len(e.pathEvents()) > 0 })
+	e.o.Close()
+	events := e.pathEvents()
+	if len(events) != 1 || events[0].p != PathNone || !errors.Is(events[0].err, ErrNoRenderer) ||
+		!strings.Contains(events[0].err.Error(), "hw: resizing") || !strings.Contains(events[0].err.Error(), "sw: resizing") {
+		t.Errorf("path events = %v; want one terminal event with both resize errors", events)
+	}
+	e.finish()
 }
 
 // Every path fails at Open: ErrNoRenderer with both causes, nothing
