@@ -4,7 +4,7 @@
 
 - **平台：** macOS，硬件路径和软件路径都已完成。Windows 和 Linux 目前只有空实现。
 - **依赖：** 运行时需要 libmpv（API 主版本 2），通过 [purego](https://github.com/ebitengine/purego) 加载，不需要 cgo。
-- **定位：** 这是三层方案的第一层，只做到"和 media_kit 一样"。可靠性留给第二层，接入 mygo 留给第三层，见 [docs/OVERVIEW.md](docs/OVERVIEW.md)。
+- **范围：** 只移植 media_kit 的视频渲染部分，行为与上游保持一致，上游已知的问题也原样保留。
 
 ```go
 import "github.com/Gumplefik/mediakit-go/video"
@@ -62,8 +62,8 @@ import "github.com/Gumplefik/mediakit-go/video"
 | 跟随 `video-params` | ✅ 订阅 Player 的 stream | ⚠️ 宿主监听 mpv 事件，再调用 `OnVideoParams` |
 | 纹理 ID 和尺寸的变化通知 | ✅ `ValueNotifier` | ⚠️ 只能用 `ID()`、`Rect()` 读取，或在 `ResizeFunc` 里自己接一层 |
 | 首帧信号 | ✅ | ✅ `WaitUntilFirstFrameRendered()` |
-| 原生全屏 | ✅ | ❌ 归宿主的窗口层管 |
-| Flutter 组件、播放控件、字幕样式 | ✅ | ❌ 界面交给宿主（第三层） |
+| 原生全屏 | ✅ | ❌ 由宿主的窗口自行处理 |
+| Flutter 组件、播放控件、字幕样式 | ✅ | ❌ 界面由宿主自行实现 |
 | 播放器本身（Player、音频、播放列表） | ✅ `media_kit` 包 | ❌ 宿主自己用 libmpv |
 | iOS、Windows、Linux、Android、Web | ✅ | ❌ Windows 和 Linux 只有空实现 |
 
@@ -128,7 +128,7 @@ controller.Dispose()
 1. `CreateNativeVideoController`：设置属性，在 main 上创建 VideoOutput。初始化在 worker 上进行，函数阻塞到首个纹理 ID 送达。
 2. 播放中：worker 每收到 mpv 的更新回调就渲染一帧，然后在 main 上调用 `TextureFrameAvailable`。尺寸变化时，worker 先换一组新尺寸的缓冲，再在 main 上调用 `ResizeFunc`，纹理 ID 不变。纹理只在初始化时 `Register` 一次，释放时 `Unregister` 一次。
 3. `Dispose`：在 main 上注销纹理并释放 VideoOutput。**纹理是在后台关闭的**：要等 worker 上最后一个任务结束、main 执行完 `Unregister`，纹理才会关闭。
-4. 纹理关闭以后，宿主才能 `mpv_terminate_destroy`，否则 mpv 会 abort。上游靠 Dart 在两步之间固定等 5 秒，第一层没有提供"等待关闭"的接口（留给第二层）。在这期间 main 必须保持运行。
+4. 纹理关闭以后，宿主才能 `mpv_terminate_destroy`，否则 mpv 会 abort。上游靠 Dart 在两步之间固定等 5 秒，本库同样没有提供"等待关闭"的接口。在这期间 main 必须保持运行。
 
 **初始化失败：** 默认行为和上游一样，进程 `exit(1)`。如果用 `SetExitHandler` 设置了不结束进程的处理器：
 - 已经创建的原生对象会先释放，再调用处理器；处理器在单独的 goroutine 上运行；
@@ -171,7 +171,7 @@ controller.Dispose()
 | `func NewVideoOutputConfiguration(width, height *int64, enableHardwareAcceleration bool) VideoOutputConfiguration` | 构造一份输出配置 |
 | `func ParseVideoOutputConfiguration(dict map[string]any) VideoOutputConfiguration` | 对应上游的 `fromDict`；缺键或类型不对时 panic，和 Swift 一致 |
 
-### 输出管理（由控制器在内部使用；第二层可以直接用）
+### 输出管理（控制器在内部使用，也可以直接调用）
 
 | API | 说明 |
 |---|---|
@@ -194,7 +194,7 @@ controller.Dispose()
 | `type Dispatcher interface { Async(func()); Sync(func()) }` | 主线程队列 |
 | `type SerialQueue`；`func NewSerialQueue() *SerialQueue`；方法 `Async`、`Sync`、`Close` | 现成的 `Dispatcher`：一个锁定 OS 线程的 goroutine，先进先出。在自己的线程上调用 `Sync` 会直接执行 |
 
-### 底层组件（给第二层组合用）
+### 底层组件（用于自行组合渲染流程）
 
 | API | 说明 |
 |---|---|
@@ -210,7 +210,7 @@ controller.Dispose()
 
 ## 已知限制
 
-第一层只做到"和 media_kit 一样"。下面这些是 media_kit 本身就有的问题，有意保留，留给第二层处理：
+下面这些是 media_kit 本身就有的行为或问题，本库与上游保持一致：
 - 没有"等待纹理关闭"的接口；过早调用 `mpv_terminate_destroy` 会让 mpv abort。
 - 默认在 mpv 或 CGL 调用失败时 `exit(1)`。
 - HW 的纹理缓存在 resize 时不 flush，旧的 IOSurface 要等纹理关闭时才释放。
@@ -218,11 +218,11 @@ controller.Dispose()
 - SW 路径不旋转画面。
 - 每帧都要在 main 上 `Sync` 一次；尺寸变化时再多一次。
 - `CreateNativeVideoController` 是阻塞调用。
-- 控制器没有尺寸和 ID 的监听接口（审核 M13）。
-- 尺寸超出 int32 时，Go 会静默溢出，Swift 会崩溃（审核 M15，已用 `port:` 注释标出）。
+- 控制器没有尺寸和 ID 的监听接口，需要通过 `ResizeFunc` 自行获取通知。
+- 尺寸超出 int32 时，Go 会静默溢出，而 Swift 会崩溃（代码中已用 `port:` 注释标出）。
 - Windows 和 Linux 只有空实现。
 
-与上游的每一处偏离都在代码里用 `// port:` 注释标出。完整说明见 [docs/OVERVIEW.md](docs/OVERVIEW.md) 第 6、7 节，审核记录见 [docs/review/](docs/review/)。
+与上游的每一处偏离都在代码里用 `// port:` 注释标出。
 
 ## 仓库结构
 
@@ -238,7 +238,7 @@ controller.Dispose()
 | `internal/trace/` | 调用记录器，只在 `mediakit_trace` 标签下记录 |
 | `internal/testutil/` | 各包共用的测试辅助 |
 | `testdata/` | 测试视频 |
-| `docs/` | 概览、调研、移植计划和报告、审核记录 |
+| `docs/` | 开发文档 |
 
 ## 测试
 
