@@ -75,6 +75,10 @@ if pb := out.CopyPixelBuffer(); pb != 0 {
 
 **双显卡。** HW 路径的像素格式允许离线渲染器，不会强制切到独显。`GPURegistryID`（Metal 的 `MTLDevice.registryID`）选择渲染的 GPU，`SetGPU` 在窗口换到另一块 GPU 的显示器时切换；只选硬件渲染器，落到 Apple 软件渲染器算渲染失败。应用的 `Info.plist` 需要 `NSSupportsAutomaticGraphicsSwitching`。
 
+**尺寸到来之前的帧。** mpv 常常在交出第一帧之后才发布 `video-out-params`，而它每一帧最多等 0.2 秒让渲染方取走。还没有尺寸、也就没有缓冲时，videoout 让 mpv 跳过这一帧（`MPV_RENDER_PARAM_SKIP_RENDERING`），尺寸到了再按新尺寸重画，所以开始播放不会多等 0.2 秒（约 60 ms 出第一帧）。
+
+**诊断。** `Frames()` 返回已发布的帧数。`OnFrame` 会合并堆积的通知，所以按回调计数会偏少。
+
 **其他平台。** `Open` 返回 `ErrUnsupported`。
 
 ## 功能

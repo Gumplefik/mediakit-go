@@ -11,8 +11,8 @@ listening-mcp 是一个桌面应用，视频播放走的是 mygo 的 `ui/video`�
 | 层 | 内容 | 状态 |
 |---|---|---|
 | 第一层 | 把 [media_kit](https://github.com/media-kit/media-kit)（Flutter 的 libmpv 播放器）的原生渲染核心逐行翻译成 Go，不改内容、不改功能 | **本仓库，macOS 已完成** |
-| 第二层 | 可靠性：渲染失败时降级到软件路径、内存泄漏、关闭顺序、同步、hwdec 选择、双显卡、日志 | 未开始 |
-| 第三层 | 接到 mygo 的视频引擎接口（`scene.Surface` / CVPixelBuffer） | 未开始 |
+| 第二层 | 可靠性：渲染失败时降级到软件路径、内存泄漏、关闭顺序、同步、hwdec 选择、双显卡、日志 | **本仓库 `videoout/`，macOS 已完成** |
+| 第三层 | 接到 mygo 的视频引擎接口（`scene.Surface` / CVPixelBuffer） | **mygo-mpv，macOS 已完成**（还没接入 listening-mcp） |
 
 第一层做到"和 media_kit 一样"，所以 media_kit 自身已知的问题在这里都原样保留，留给第二层处理（见第 7 节）。
 
@@ -33,6 +33,7 @@ listening-mcp 是一个桌面应用，视频播放走的是 mygo 的 `ui/video`�
    - 计划和报告写于搬家之前，里面的路径还是 `pkg/mediakit/...`，对应关系是 `pkg/mediakit/X` 对应本仓库的 `video/X`；之后 `video/` 又拆成了几个包，文件位置见第 4 节。
    - 计划和报告里的 `TraceStart` 等函数现在叫 `trace.Start` 等，在 `internal/trace` 里。
 6. **第二层（可靠性），新包 `videoout/`。** 计划在 [`docs/plans/2026-12-11-layer2-reliability.md`](plans/2026-12-11-layer2-reliability.md)，结果在 [`docs/plans/2026-12-11-layer2-report.md`](plans/2026-12-11-layer2-report.md)。第 7 节列出的问题都在 `videoout` 里解决了，`video/` 没有改动。
+7. **第三层，在 mygo-mpv 里。** mygo-mpv 的引擎改用 `videoout` 渲染：平时走 HW 路径，mygo 的 Metal 直接显示 IOSurface，不拷贝。计划在 [`docs/plans/2026-12-12-layer3-mygo-adapter.md`](plans/2026-12-12-layer3-mygo-adapter.md)，结果在 [`docs/plans/2026-12-12-layer3-report.md`](plans/2026-12-12-layer3-report.md)。
 
 ## 3. 目录
 
@@ -185,7 +186,7 @@ GOOS=darwin go vet ./... && GOOS=windows go vet ./... && GOOS=linux go vet ./...
 
 ## 9. 还没做的
 
-- 第三层：mygo-mpv 里的适配（把 `CVPixelBuffer` 作为 `scene.Surface.Native` 交给 mygo），要做的事见第二层报告的"留给第三层"。
+- 接入 listening-mcp（含 `Info.plist` 的 `NSSupportsAutomaticGraphicsSwitching`），见第三层报告的"还没做的"。
 - Windows（ANGLE/D3D11）和 Linux（EGL）的移植。
 - 没有跑过 media_kit 示例应用的 Flutter 构建，所以没有和真机上的原版做对照。
 - **libmpv 构建要求。** 将来打包 libmpv 时，FFmpeg 必须以独立动态库提供（libavformat、libavcodec、libswresample），这样应用才能直接调用这些库，不用再另外带一份 FFmpeg。

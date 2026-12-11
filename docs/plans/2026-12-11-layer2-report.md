@@ -108,7 +108,7 @@ cd videoout && VIDEOOUT_LIBMPV=<包目录>/libmpv.dylib ../videoout.test
 - `Info.plist` 加 `NSSupportsAutomaticGraphicsSwitching`，否则打开 OpenGL 上下文可能强制切到独显。
 - 把 Metal 设备的 `registryID` 传给 `Options.GPURegistryID`；窗口所在的 Metal 设备变化时调用 `SetGPU`。
 - `OnFrame` 里只标记需要重绘；渲染时调用 `CopyPixelBuffer`，作为 `scene.Surface.Native`（`SurfaceBGRA`）交给 mygo，用完 `CFRelease`。
-- `Open` 返回 `ErrNoRenderer`，或收到 `OnPathChange(PathNone, …)` 时，切到 mygo-mpv 现有的 CPU 路径。
+- `Open` 返回 `ErrNoRenderer`，或收到 `OnPathChange(PathNone, …)` 时，切到 mygo-mpv 现有的 CPU 路径。（第三层改了做法：mygo-mpv 原来的 CPU 路径和 videoout 的 SW 路径是同一件事，所以 `Open` 失败时返回错误，运行中两条路径都失败时引擎进入 `Failed`。见[第三层报告](2026-12-12-layer3-report.md)。）
 - 关闭：先 `Close()`，再 `mpv_terminate_destroy`；或者设置 `TerminateOnClose`。
 - 宿主和 videoout 要用同一个 libmpv：宿主自己加载时，把同一路径传给 `video.LoadLibMPV`。
 - 打包 media_kit 的 libmpv 时，FFmpeg 是 6.0，动态库名不带版本号（`@rpath/libavcodec.dylib`）；应用直接调用这些库时要按 FFmpeg 6.0 的 ABI。
