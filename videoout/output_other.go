@@ -23,6 +23,9 @@ func (o *Output) Err() error { return ErrUnsupported }
 // Size returns 0 x 0 on this platform.
 func (o *Output) Size() (w, h int) { return 0, 0 }
 
+// Frames returns 0.
+func (o *Output) Frames() uint64 { return 0 }
+
 // SetSize does nothing on this platform.
 func (o *Output) SetSize(w, h int) {}
 

@@ -112,6 +112,9 @@ func TestOutputPaths(t *testing.T) {
 			if e.frames.Load() == 0 {
 				t.Error("no OnFrame")
 			}
+			if n := e.o.Frames(); n == 0 || n < uint64(e.frames.Load()) {
+				t.Errorf("Frames = %d with %d OnFrame calls; want at least one a call", n, e.frames.Load())
+			}
 
 			// Rotated: upright on both paths.
 			load(t, e.h, true, "mediakit", "quadrants_rot90.mp4")

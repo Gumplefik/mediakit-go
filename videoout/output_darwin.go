@@ -630,6 +630,10 @@ func (o *Output) Err() error {
 // no frame is available.
 func (o *Output) Size() (w, h int) { return o.frames.size() }
 
+// Frames returns how many frames have been published so far. OnFrame calls
+// that would queue up are merged, so this counts the frames themselves.
+func (o *Output) Frames() uint64 { return o.frames.count() }
+
 // SetSize fixes the output size, as Options.Width and Height do; zero
 // follows the video. It applies asynchronously.
 func (o *Output) SetSize(w, h int) {
