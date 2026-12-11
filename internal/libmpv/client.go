@@ -59,16 +59,25 @@ const (
 	EndFileError = 4
 )
 
-// Event is one decoded mpv_event. Name, Flag and Double are filled only for
-// EventPropertyChange (Double also holds int64 values); EndReason and EndError
-// only for EventEndFile.
+// Event is one decoded mpv_event. Name, Format, Available and the value
+// fields are filled only for EventPropertyChange; EndReason and EndError only
+// for EventEndFile.
+//
+// Available is false when mpv reports the property as unavailable (no data),
+// which tells it apart from a real zero value. The value is in the field that
+// matches Format: Flag, Int64, Double or String. For FormatInt64, Double also
+// holds the value converted to float64, as before.
 type Event struct {
 	ID            EventID
 	Error         int
 	ReplyUserdata uint64
 	Name          string
+	Format        Format
+	Available     bool
 	Flag          bool
+	Int64         int64
 	Double        float64
+	String        string
 	EndReason     int
 	EndError      int
 }
@@ -185,7 +194,11 @@ func (h Handle) ObserveProperty(id uint64, name string, format Format) error {
 // goroutine at a time.
 func (h Handle) WaitEvent(timeout float64) Event {
 	p := toPointer(mpvWaitEvent(uintptr(h), timeout))
-	c := (*cEvent)(p)
+	return decodeEvent((*cEvent)(p))
+}
+
+// decodeEvent copies what Event holds out of an mpv_event.
+func decodeEvent(c *cEvent) Event {
 	ev := Event{ID: EventID(c.id), Error: int(c.err), ReplyUserdata: c.replyUserdata}
 	switch ev.ID {
 	case EventPropertyChange:
@@ -194,16 +207,22 @@ func (h Handle) WaitEvent(timeout float64) Event {
 		}
 		prop := (*cEventProperty)(c.data)
 		ev.Name = goString(uintptr(unsafe.Pointer(prop.name)))
+		ev.Format = Format(prop.format)
 		if prop.data == nil {
 			break
 		}
-		switch Format(prop.format) {
+		ev.Available = true
+		switch ev.Format {
 		case FormatFlag:
 			ev.Flag = *(*int32)(prop.data) != 0
 		case FormatDouble:
 			ev.Double = *(*float64)(prop.data)
 		case FormatInt64:
-			ev.Double = float64(*(*int64)(prop.data))
+			ev.Int64 = *(*int64)(prop.data)
+			ev.Double = float64(ev.Int64)
+		case FormatString:
+			// data is a char**.
+			ev.String = goString(uintptr(*(*unsafe.Pointer)(prop.data)))
 		}
 	case EventEndFile:
 		if c.data != nil {

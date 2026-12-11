@@ -179,7 +179,7 @@ GOOS=darwin go vet ./... && GOOS=windows go vet ./... && GOOS=linux go vet ./...
 - **集成测试：** 用真实视频跑两条路径，检查像素颜色、方向、旋转、变形像素（anamorphic）、resize、关闭，以及 7 种格式的矩阵。
 - **一致性测试。** HW 和 SW 各用四份 golden 检查 create、frame、resize、dispose 的原生调用序列。测试也核对连续帧的三缓冲轮换和关闭时的对象身份，并在四个象限中心与 ffmpeg 参考帧比较 RGB。
 
-2026-12-11 在目录拆分后的工作区（基于 `75e6eee`）验证。普通、trace 和 race 三组分别通过 134、150 和 134 项（`go test -v` 中 `--- PASS` 的行数，含子测试），均无跳过。Darwin、Windows、Linux 的 vet 均通过。
+2026-12-11 在 `7ea7f07` 之后的工作区验证。普通、trace 和 race 三组分别通过 136、152 和 136 项（`go test -v` 中 `--- PASS` 的行数，含子测试），均无跳过。Darwin、Windows、Linux 的 vet 均通过。
 
 ## 9. 还没做的
 

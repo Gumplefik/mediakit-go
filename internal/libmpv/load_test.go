@@ -25,8 +25,10 @@ func TestLoadExplicitPathNeverFallsBack(t *testing.T) {
 	if err := Load(missing); !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("first explicit load of a missing library = %v, want ErrUnavailable", err)
 	}
-	if err := Load(); err != nil {
-		t.Skipf("no suitable default libmpv to exercise a repeat load: %v", err)
+	if err := Load(); errors.Is(err, ErrNotFound) {
+		t.Skipf("no default libmpv to exercise a repeat load: %v", err)
+	} else if err != nil {
+		t.Fatalf("default libmpv is installed but could not be loaded: %v", err)
 	}
 	if err := Load(missing); !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("explicit load after default binding = %v, want ErrUnavailable", err)
@@ -49,14 +51,29 @@ func TestLoadExplicitPathNeverFallsBack(t *testing.T) {
 
 func TestLoadMissingLibrary(t *testing.T) {
 	_, err := loadFrom([]string{"/nonexistent/libmpv.dylib"})
-	if !errors.Is(err, ErrUnavailable) {
-		t.Fatalf("loadFrom missing library = %v, want ErrUnavailable", err)
+	if !errors.Is(err, ErrUnavailable) || !errors.Is(err, ErrNotFound) {
+		t.Fatalf("loadFrom missing library = %v, want ErrUnavailable and ErrNotFound", err)
+	}
+}
+
+// M9: a file that exists but cannot be bound is a load failure, not a
+// missing libmpv, so tests fail instead of skipping.
+func TestLoadUnusableLibraryIsNotMissing(t *testing.T) {
+	bogus := filepath.Join(t.TempDir(), "libmpv.2.dylib")
+	if err := os.WriteFile(bogus, []byte("not a library"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := loadFrom([]string{"/nonexistent/libmpv.dylib", bogus})
+	if !errors.Is(err, ErrUnavailable) || errors.Is(err, ErrNotFound) {
+		t.Fatalf("loadFrom unusable library = %v, want ErrUnavailable without ErrNotFound", err)
 	}
 }
 
 func TestLoadDefault(t *testing.T) {
-	if err := Load(); err != nil {
+	if err := Load(); errors.Is(err, ErrNotFound) {
 		t.Skipf("libmpv not installed: %v", err)
+	} else if err != nil {
+		t.Fatalf("libmpv is installed but could not be loaded: %v", err)
 	}
 	if major := apiVersion() >> 16; major != 2 {
 		t.Fatalf("client API major = %d, want 2", major)

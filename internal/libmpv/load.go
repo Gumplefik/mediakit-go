@@ -15,6 +15,12 @@ import (
 // ErrUnavailable means libmpv could not be loaded or is not a usable version.
 var ErrUnavailable = errors.New("libmpv unavailable")
 
+// ErrNotFound means none of the candidate paths names an existing file. It
+// is returned together with ErrUnavailable. Any other load error means a
+// library was found but could not be bound, which callers (tests included)
+// should not mistake for libmpv being absent.
+var ErrNotFound = errors.New("libmpv not found")
+
 const libName = "libmpv.2.dylib"
 
 type libraryIdentity struct {
@@ -73,6 +79,7 @@ func defaultPaths() []string {
 // API major version is 2.
 func loadFrom(paths []string) (libraryIdentity, error) {
 	var errs []error
+	missing := 0
 	for _, p := range paths {
 		path, err := filepath.Abs(p)
 		if err != nil {
@@ -81,6 +88,9 @@ func loadFrom(paths []string) (libraryIdentity, error) {
 		}
 		file, err := os.Stat(path)
 		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				missing++
+			}
 			errs = append(errs, err)
 			continue
 		}
@@ -95,6 +105,9 @@ func loadFrom(paths []string) (libraryIdentity, error) {
 			continue
 		}
 		return libraryIdentity{path: path, file: file}, nil
+	}
+	if missing == len(paths) {
+		return libraryIdentity{}, fmt.Errorf("%w: %w: %w", ErrUnavailable, ErrNotFound, errors.Join(errs...))
 	}
 	return libraryIdentity{}, fmt.Errorf("%w: %w", ErrUnavailable, errors.Join(errs...))
 }

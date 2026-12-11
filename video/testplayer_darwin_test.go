@@ -1,6 +1,7 @@
 package video
 
 import (
+	"errors"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -107,8 +108,10 @@ const videoParamsReply = 1
 // test calls close itself.
 func newTestPlayer(t *testing.T, hw bool) *testPlayer {
 	t.Helper()
-	if err := libmpv.Load(); err != nil {
+	if err := libmpv.Load(); errors.Is(err, libmpv.ErrNotFound) {
 		t.Skipf("libmpv not installed: %v", err)
+	} else if err != nil {
+		t.Fatalf("libmpv is installed but could not be loaded: %v", err)
 	}
 	if err := cv.Load(); err != nil {
 		t.Fatal(err)

@@ -1,6 +1,7 @@
 package cv
 
 import (
+	"errors"
 	"path/filepath"
 	"runtime"
 	"testing"
@@ -11,8 +12,10 @@ import (
 )
 
 func TestRenderRedFrameOpaque(t *testing.T) {
-	if err := libmpv.Load(); err != nil {
+	if err := libmpv.Load(); errors.Is(err, libmpv.ErrNotFound) {
 		t.Skipf("libmpv not installed: %v", err)
+	} else if err != nil {
+		t.Fatalf("libmpv is installed but could not be loaded: %v", err)
 	}
 	_, file, _, _ := runtime.Caller(0)
 	video := filepath.Join(filepath.Dir(file), "..", "..", "testdata", "rgb.mp4")

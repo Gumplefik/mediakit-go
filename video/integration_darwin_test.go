@@ -421,25 +421,35 @@ func TestIntegrationLeakObservation(t *testing.T) {
 		pb := p.waitBuffer(uint(w), uint(h))
 		cf.Release(pb)
 
-		report := func(when string) {
-			foreignPB, foreignSurf := 0, 0
+		// report logs the references on the held buffers and returns how many
+		// belong to someone other than the host: extra CVPixelBuffer retains,
+		// and extra IOSurface retains or use counts.
+		report := func(when string) (foreignPB, foreignSurf int) {
 			var lines []string
 			for _, pb := range held {
 				c := cf.GetRetainCount(pb)
 				foreignPB += c - 1
 				line := fmt.Sprintf("%dx%d pb=%d", cv.PixelBufferGetWidth(pb), cv.PixelBufferGetHeight(pb), c)
 				if surf := cv.PixelBufferGetIOSurface(pb); surf != 0 {
-					sc := cf.GetRetainCount(surf)
-					foreignSurf += sc - 1
-					line += fmt.Sprintf(" iosurface=%d use=%d", sc, ioSurfaceUseCount(surf))
+					sc, use := cf.GetRetainCount(surf), int(ioSurfaceUseCount(surf))
+					foreignSurf += (sc - 1) + (use - 1)
+					line += fmt.Sprintf(" iosurface=%d use=%d", sc, use)
 				}
 				lines = append(lines, line)
 			}
 			t.Logf("%s (%s, %d stale buffers): foreign references: buffers %d, IOSurfaces %d; %v",
 				when, pathName(hw), len(held), foreignPB, foreignSurf, lines)
+			return foreignPB, foreignSurf
 		}
-		report("stale")
+		// While playing, only the HW texture cache may hold stale surfaces
+		// (the kept upstream leak); nothing may hold the buffers themselves.
+		if foreignPB, foreignSurf := report("stale"); foreignPB != 0 || (!hw && foreignSurf != 0) {
+			t.Errorf("stale buffers have foreign references: buffers %d, IOSurfaces %d", foreignPB, foreignSurf)
+		}
 		p.close()
-		report("after teardown")
+		// After teardown only the host's own references may remain.
+		if foreignPB, foreignSurf := report("after teardown"); foreignPB != 0 || foreignSurf != 0 {
+			t.Errorf("references left after teardown: buffers %d, IOSurfaces %d", foreignPB, foreignSurf)
+		}
 	})
 }

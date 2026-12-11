@@ -2,6 +2,7 @@ package mpvhelpers
 
 import (
 	"bytes"
+	"errors"
 	"log"
 	"runtime"
 	"strings"
@@ -99,8 +100,10 @@ func TestCheckError(t *testing.T) {
 }
 
 func TestGetVideoOutParamsNoVideo(t *testing.T) {
-	if err := libmpv.Load(); err != nil {
+	if err := libmpv.Load(); errors.Is(err, libmpv.ErrNotFound) {
 		t.Skipf("libmpv not installed: %v", err)
+	} else if err != nil {
+		t.Fatalf("libmpv is installed but could not be loaded: %v", err)
 	}
 	h, err := libmpv.Create()
 	if err != nil {

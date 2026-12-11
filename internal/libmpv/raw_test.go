@@ -1,6 +1,7 @@
 package libmpv
 
 import (
+	"errors"
 	"testing"
 	"time"
 	"unsafe"
@@ -61,8 +62,10 @@ func TestRenderParamConstants(t *testing.T) {
 
 func newVOLibmpv(t *testing.T) Handle {
 	t.Helper()
-	if err := Load(); err != nil {
+	if err := Load(); errors.Is(err, ErrNotFound) {
 		t.Skipf("libmpv not installed: %v", err)
+	} else if err != nil {
+		t.Fatalf("libmpv is installed but could not be loaded: %v", err)
 	}
 	h, err := Create()
 	if err != nil {
