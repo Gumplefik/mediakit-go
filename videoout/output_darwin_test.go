@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Gumplefik/mediakit-go/internal/cgl"
 	"github.com/Gumplefik/mediakit-go/internal/libmpv"
 )
 
@@ -223,6 +224,63 @@ func TestOutputFailedRuntimeFallbackOnlyReportsFinalPath(t *testing.T) {
 	if len(events) != 1 || events[0].p != PathNone || !errors.Is(events[0].err, ErrNoRenderer) ||
 		!strings.Contains(events[0].err.Error(), "hw: resizing") || !strings.Contains(events[0].err.Error(), "sw: resizing") {
 		t.Errorf("path events = %v; want one terminal event with both resize errors", events)
+	}
+	e.finish()
+}
+
+func TestOutputHWUpdateUsesCurrentContext(t *testing.T) {
+	e := newOutEnv(t)
+	var hw libmpv.RenderContext // all native hooks run on the render thread
+	create, update := e.n.renderCreate, e.n.renderUpdate
+	e.n.renderCreate = func(h libmpv.Handle, params []libmpv.RenderParam) (libmpv.RenderContext, int32) {
+		r, code := create(h, params)
+		if hw == 0 {
+			hw = r
+		}
+		return r, code
+	}
+	var checked, missing atomic.Int64
+	e.n.renderUpdate = func(r libmpv.RenderContext) uint64 {
+		if r == hw {
+			checked.Add(1)
+			if cgl.GetCurrentContext() == 0 {
+				missing.Add(1)
+			}
+		}
+		return update(r)
+	}
+	if err := e.open(Options{Mode: ModeHWOnly}); err != nil {
+		t.Fatal(err)
+	}
+	load(t, e.h, true, "mediakit", "quadrants.mkv")
+	e.n.release(e.waitFrame(64, 48))
+	e.finish()
+	if checked.Load() == 0 || missing.Load() != 0 {
+		t.Errorf("out of %d HW updates, %d had no current context", checked.Load(), missing.Load())
+	}
+}
+
+func TestOutputHWUpdateBindFailureFallsBack(t *testing.T) {
+	e := newOutEnv(t)
+	setCurrent := e.n.setCurrentContext
+	remaining := 0 // render thread only
+	e.n.setCurrentContext = func(ctx uintptr) int32 {
+		if ctx != 0 && remaining > 0 {
+			remaining--
+			return 10004 // kCGLBadContext
+		}
+		return setCurrent(ctx)
+	}
+	if err := e.open(Options{}); err != nil {
+		t.Fatal(err)
+	}
+	load(t, e.h, true, "mediakit", "quadrants.mkv")
+	e.n.release(e.waitFrame(64, 48))
+	e.o.do(func() { remaining = failLimit })
+	e.o.update()
+	waitFor(t, "fallback after context bind errors", func() bool { return len(e.pathEvents()) > 0 })
+	if ev := e.pathEvents()[0]; ev.p != PathSW || ev.err == nil || !strings.Contains(ev.err.Error(), "CGLSetCurrentContext") {
+		t.Errorf("fallback = %+v", ev)
 	}
 	e.finish()
 }

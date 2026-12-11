@@ -3,8 +3,6 @@ package videoout
 import (
 	"errors"
 	"sync"
-
-	"github.com/Gumplefik/mediakit-go/internal/libmpv"
 )
 
 // frames holds the published frame: the pixel buffer CopyPixelBuffer hands
@@ -75,8 +73,8 @@ func free(nat *natives, pb uintptr, base int) bool {
 // renderer is one path's renderer. Every method runs on the render thread.
 type renderer interface {
 	path() Path
-	// context is mpv's render context.
-	context() libmpv.RenderContext
+	// update checks whether mpv has a new frame to draw.
+	update() (bool, error)
 	// resize makes buffers of w x h, the displayed size; rot is the
 	// clockwise rotation the SW path applies itself (the HW path's OpenGL
 	// renderer rotates and gets 0).

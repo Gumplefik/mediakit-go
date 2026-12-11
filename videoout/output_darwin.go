@@ -244,13 +244,15 @@ func (o *Output) renderLoop(done chan struct{}) {
 
 // renderFrame renders if mpv has a frame, or if retry fired.
 func (o *Output) renderFrame(retry *<-chan time.Time) {
-	newFrame := o.nat.renderUpdate(o.r.context())&libmpv.UpdateFrame != 0
-	if !newFrame && (o.waitFrame || !o.force) {
-		return
+	newFrame, err := o.r.update()
+	if err == nil {
+		if !newFrame && (o.waitFrame || !o.force) {
+			return
+		}
+		o.waitFrame = false
+		o.force = false
+		err = o.r.render()
 	}
-	o.waitFrame = false
-	o.force = false
-	err := o.r.render()
 	switch {
 	case err == nil:
 		o.fails = 0

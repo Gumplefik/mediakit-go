@@ -64,7 +64,9 @@ func newSW(nat *natives, log *slog.Logger, fr *frames, h libmpv.Handle, update f
 	return r, nil
 }
 
-func (r *swRenderer) context() libmpv.RenderContext { return r.mpv }
+func (r *swRenderer) update() (bool, error) {
+	return r.nat.renderUpdate(r.mpv)&libmpv.UpdateFrame != 0, nil
+}
 
 func (r *swRenderer) path() Path { return PathSW }
 

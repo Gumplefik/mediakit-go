@@ -90,7 +90,9 @@ func newHW(nat *natives, log *slog.Logger, fr *frames, h libmpv.Handle, gpu uint
 		return nil, fmt.Errorf("CVOpenGLTextureCacheCreate: %d", code)
 	}
 
-	nat.setCurrentContext(r.ctx)
+	if err := r.makeCurrent(); err != nil {
+		return nil, err
+	}
 	defer nat.setCurrentContext(0)
 	api := []byte("opengl\x00")
 	init := libmpv.OpenGLInitParams{GetProcAddress: getProcAddress()}
@@ -117,9 +119,22 @@ func newHW(nat *natives, log *slog.Logger, fr *frames, h libmpv.Handle, gpu uint
 	return r, nil
 }
 
-func (r *hwRenderer) context() libmpv.RenderContext { return r.mpv }
-
 func (r *hwRenderer) path() Path { return PathHW }
+
+func (r *hwRenderer) makeCurrent() error {
+	if code := r.nat.setCurrentContext(r.ctx); code != 0 {
+		return fmt.Errorf("CGLSetCurrentContext: %s (%d)", cgl.ErrorString(code), code)
+	}
+	return nil
+}
+
+func (r *hwRenderer) update() (bool, error) {
+	if err := r.makeCurrent(); err != nil {
+		return false, err
+	}
+	defer r.nat.setCurrentContext(0)
+	return r.nat.renderUpdate(r.mpv)&libmpv.UpdateFrame != 0, nil
+}
 
 // checkRenderer fails if the context runs on a renderer that is not a
 // hardware one: the pixel format lists Apple's software renderer too, which
@@ -171,7 +186,9 @@ func (r *hwRenderer) resize(w, h, _ int) error {
 		return nil
 	}
 	n := r.nat
-	n.setCurrentContext(r.ctx)
+	if err := r.makeCurrent(); err != nil {
+		return err
+	}
 	defer n.setCurrentContext(0)
 	// Each size gets a texture cache of its own. A cache keeps memory for
 	// every texture it ever made, even released and flushed (about one
@@ -274,7 +291,9 @@ func (r *hwRenderer) render() error {
 		return errBusy
 	}
 	n := r.nat
-	n.setCurrentContext(r.ctx)
+	if err := r.makeCurrent(); err != nil {
+		return err
+	}
 	defer n.setCurrentContext(0)
 	if err := r.checkRenderer(); err != nil {
 		return err
