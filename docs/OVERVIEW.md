@@ -32,11 +32,13 @@ listening-mcp 是一个桌面应用，视频播放走的是 mygo 的 `ui/video`�
    - 原来放在 mygo-mpv 的 `pkg/mediakit`，后来搬到本仓库，整理成 `video/` 和 `internal/`。
    - 计划和报告写于搬家之前，里面的路径还是 `pkg/mediakit/...`，对应关系是 `pkg/mediakit/X` 对应本仓库的 `video/X`；之后 `video/` 又拆成了几个包，文件位置见第 4 节。
    - 计划和报告里的 `TraceStart` 等函数现在叫 `trace.Start` 等，在 `internal/trace` 里。
+6. **第二层（可靠性），新包 `videoout/`。** 计划在 [`docs/plans/2026-12-11-layer2-reliability.md`](plans/2026-12-11-layer2-reliability.md)，结果在 [`docs/plans/2026-12-11-layer2-report.md`](plans/2026-12-11-layer2-report.md)。第 7 节列出的问题都在 `videoout` 里解决了，`video/` 没有改动。
 
 ## 3. 目录
 
 | 路径 | 内容 |
 |---|---|
+| `videoout/` | 第二层：`Output`（HW/SW 渲染器、自动降级、关闭顺序、日志）。测试里有故障注入和对象账本（`natives_darwin_test.go`） |
 | `video/` | 对外的公开包 `video`：VideoOutput 编排层（Manager、Output、Controller、配置），并用类型别名和包装函数重新导出下面各包的公开名字。文件和 media_kit 一一对应，见第 4 节 |
 | `video/internal/texture/` | 纹理层：TextureHW、TextureSW 及其像素缓冲上下文、OpenGLHelpers、SafeResizableTexture、SwappableObjectManager，以及带调用记录的原生调用包装 |
 | `internal/dispatch` | 主线程队列替身（`Dispatcher`、`SerialQueue`）和移植的 `Worker` |
@@ -144,9 +146,9 @@ ctl.Dispose()                                   // 纹理在后台关闭，之�
   - `MPVVideoOutParams` 的字段。
   - `GetVideoOutParams`。
 
-## 7. 已知问题，留给第二层
+## 7. 第一层保留的已知问题（第二层已解决）
 
-这些都是 media_kit 本身就有的问题，第一层故意保留：
+这些都是 media_kit 本身就有的问题，第一层故意保留；第二层 `videoout` 的解决办法见 README 的"第二层：videoout"一节：
 - **关闭顺序。** `Dispose` 之后纹理是异步关闭的，必须等它关完才能 `mpv_terminate_destroy`，否则 mpv 会 abort。media_kit 靠 Dart 那边固定等 5 秒来保证，第一层没有提供"等待关闭"的接口。
 - **退出处理。** mpv 或 CGL 调用失败时，默认直接 `exit(1)`。
 - **贴图缓存。** HW 路径的 CVOpenGLTextureCache 在 resize 时不 flush。实测每个尺寸只采样一块缓冲，六块已替换的样本在纹理关闭前都各有一份额外的 IOSurface 引用。
@@ -183,7 +185,7 @@ GOOS=darwin go vet ./... && GOOS=windows go vet ./... && GOOS=linux go vet ./...
 
 ## 9. 还没做的
 
-- 第二层和第三层。
+- 第三层：mygo-mpv 里的适配（把 `CVPixelBuffer` 作为 `scene.Surface.Native` 交给 mygo），要做的事见第二层报告的"留给第三层"。
 - Windows（ANGLE/D3D11）和 Linux（EGL）的移植。
 - 没有跑过 media_kit 示例应用的 Flutter 构建，所以没有和真机上的原版做对照。
 - **libmpv 构建要求。** 将来打包 libmpv 时，FFmpeg 必须以独立动态库提供（libavformat、libavcodec、libswresample），这样应用才能直接调用这些库，不用再另外带一份 FFmpeg。

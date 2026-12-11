@@ -5,13 +5,16 @@
 - **平台：** macOS，硬件路径和软件路径都已完成。Windows 和 Linux 目前只有空实现。
 - **依赖：** 运行时需要 libmpv（API 主版本 2），通过 [purego](https://github.com/ebitengine/purego) 加载，不需要 cgo。
 - **范围：** 只移植 media_kit 的视频渲染部分，行为与上游保持一致，上游已知的问题也原样保留。
+- **第二层 `videoout`：** 在同样的渲染做法上修掉这些已知问题（关闭顺序、`exit(1)`、HW→SW 自动降级、IOSurface 泄漏、SW 旋转、fence、日志）。**应用接入请用 `videoout`**，`video` 保留为与上游逐行对照的移植。见[第二层：videoout](#第二层videoout)。
 
 ```go
-import "github.com/Gumplefik/mediakit-go/video"
+import "github.com/Gumplefik/mediakit-go/video"    // 第一层：忠实移植
+import "github.com/Gumplefik/mediakit-go/videoout" // 第二层：可靠的渲染输出
 ```
 
 ## 目录
 
+- [第二层：videoout](#第二层videoout)
 - [功能](#功能)
 - [与 media_kit 的对比](#与-media_kit-的对比)
 - [快速上手](#快速上手)
@@ -24,6 +27,44 @@ import "github.com/Gumplefik/mediakit-go/video"
 - [仓库结构](#仓库结构)
 - [测试](#测试)
 - [许可证](#许可证)
+
+## 第二层：videoout
+
+`videoout.Output` 把宿主的 mpv 播放器的画面渲染成 `CVPixelBuffer`（32BGRA，IOSurface 支持），和第一层做法相同，但不再保留 media_kit 的问题。它不改 `video/`，不需要宿主的主线程 Dispatcher。
+
+```go
+video.LoadLibMPV()                       // 与宿主用同一个 libmpv
+out, err := videoout.Open(handle, videoout.Options{
+	Logger:        logger,                // nil 时什么都不打印
+	GPURegistryID: metalDevice.RegistryID, // 0 表示由系统选
+	OnFrame:       func() { markNeedsRedraw() },
+	OnPathChange:  func(p videoout.Path, cause error) { /* PathNone 时换用自己的 CPU 路径 */ },
+})
+if errors.Is(err, videoout.ErrNoRenderer) { /* HW 和 SW 都建不起来 */ }
+
+pb := out.CopyPixelBuffer() // +1 retain，用完 CFRelease；没有帧时为 0
+out.Close()                 // 返回时一切已释放
+mpvTerminateDestroy(handle) // 现在可以安全销毁（或设置 TerminateOnClose）
+```
+
+| 问题（第一层 / media_kit） | videoout 的做法 |
+|---|---|
+| 纹理异步关闭，过早 `mpv_terminate_destroy` 会 abort | `Close()` 阻塞到全部释放；宿主若先销毁 mpv，videoout 自己的弱客户端收到 shutdown，及时释放 render context，不会 abort |
+| 失败时 `exit(1)` | 全部返回错误，已创建的对象按相反顺序释放 |
+| HW 失败就没有画面 | `ModeAuto`：创建时 HW 不行就用 SW；运行中 HW 连续失败 3 次（或 resize 失败）自动切到 SW 并调用 `OnPathChange(PathSW, 原因)`；SW 也失败则 `OnPathChange(PathNone, err)` |
+| resize 后旧 IOSurface 不释放 | 每个尺寸用独立的纹理缓存，旧缓存随旧缓冲一起释放；200 次 resize 内存基本不涨 |
+| SW 路径不旋转 | SW 路径设 `video-rotate=no`，按 `demux-rotation` 在 CPU 上旋转（1080p 约 2.7 ms），输出与 HW 一样是正的 |
+| 只用 `glFlush` | 发布前 `glFenceSync` + `glClientWaitSync`（1 秒超时，超时算一次渲染失败） |
+| 每帧在 main 上 `Sync`、渲染线程调 `mpv_get_property` | 没有主线程同步；渲染线程只调 render API、OpenGL、CoreVideo；属性在控制 goroutine 上读 |
+| 打印到 stdout | 只通过 `Options.Logger`（`*slog.Logger`）输出 |
+
+**线程。** 每个 Output 有三个 goroutine：渲染线程（锁定 OS 线程，只做渲染）、控制 goroutine（自带一个 mpv 弱客户端，监听 `video-out-params`、设置属性、执行降级和关闭）、通知 goroutine（调用 `OnFrame`、`OnPathChange`，同一时间只有一个回调，堆积的帧通知会合并）。所有方法都可并发调用；`Close` 可以在回调里调用、可以重复调用。
+
+**mpv 属性。** `Open` 设置 `hwdec`（HW 路径 `videotoolbox`，SW 路径 `videotoolbox-copy`，`Options.Hwdec` 可覆盖），SW 路径设置 `video-rotate=no`，`vid` 为 `no` 时设为 `auto`（与第一层相同）。`Close` 恢复 `hwdec` 和 `video-rotate`。
+
+**双显卡。** HW 路径的像素格式允许离线渲染器，不会强制切到独显。`GPURegistryID`（Metal 的 `MTLDevice.registryID`）选择渲染的 GPU，`SetGPU` 在窗口换到另一块 GPU 的显示器时切换；只选硬件渲染器，落到 Apple 软件渲染器算渲染失败。应用的 `Info.plist` 需要 `NSSupportsAutomaticGraphicsSwitching`。
+
+**其他平台。** `Open` 返回 `ErrUnsupported`。
 
 ## 功能
 
@@ -139,7 +180,7 @@ controller.Dispose()
 用 v0.7.3（mpv 0.36.0、FFmpeg 6.0）验证过：本库的测试全部通过，只有一处例外，见下面第 2 条。使用时注意：
 
 - 这个包没有编译 Lua，没有 `osc` 属性，设置 `osc=no` 会返回 property not found，忽略即可。
-- mpv 0.36 用软件渲染（`EnableHardwareAcceleration: false`）播放旋转 90° 的视频时，会在 `mp_image_crop` 断言失败，整个进程 abort。硬件加速（默认）没有这个问题，mpv 0.42 也没有。用这个包时请保持硬件加速开启。
+- mpv 0.36 用软件渲染（`EnableHardwareAcceleration: false`）播放旋转 90° 的视频时，会在 `mp_image_crop` 断言失败，整个进程 abort。硬件加速（默认）没有这个问题，mpv 0.42 也没有。用第一层 `video` 和这个包时请保持硬件加速开启；第二层 `videoout` 的 SW 路径不让 mpv 旋转（`video-rotate=no`，自己在 CPU 上转），在 0.36 上没有这个问题。
 
 ## 线程模型
 
@@ -242,7 +283,7 @@ controller.Dispose()
 
 ## 已知限制
 
-下面这些是 media_kit 本身就有的行为或问题，本库与上游保持一致：
+下面这些是 media_kit 本身就有的行为或问题，第一层 `video` 与上游保持一致（第二层 `videoout` 已解决，见上文）：
 - 没有"等待纹理关闭"的接口；过早调用 `mpv_terminate_destroy` 会让 mpv abort。
 - 默认在 mpv 或 CGL 调用失败时 `exit(1)`。
 - HW 的纹理缓存在 resize 时不 flush，旧的 IOSurface 要等纹理关闭时才释放。
@@ -260,6 +301,7 @@ controller.Dispose()
 
 | 路径 | 内容 |
 |---|---|
+| `videoout/` | 第二层：`Output`（HW/SW 渲染器、降级、关闭、日志），测试用的故障注入与对象账本 |
 | `video/` | 公开包 `video`：VideoOutput 编排层（Manager、Output、Controller、配置），并重新导出下面各包的公开名字。文件名和上游一一对应 |
 | `video/internal/texture/` | TextureHW、TextureSW 及其像素缓冲上下文、OpenGLHelpers、SafeResizableTexture、SwappableObjectManager，以及带调用记录的原生调用包装 |
 | `video/testdata/trace/` | 8 份调用序列 golden，照着 Swift 源码手写 |
@@ -288,6 +330,7 @@ go test -race ./...
 
 - 加 `mediakit_trace` 标签会多跑一组测试：逐条比对调用序列和上游一致。
 - 需要 libmpv 的测试，只在找不到 libmpv 时跳过；找到了库却绑定失败，测试会直接失败。
+- `videoout` 的测试可以换一个 libmpv 跑：`VIDEOOUT_LIBMPV=/path/to/libmpv.dylib`（测试二进制可能还需要用 `install_name_tool -add_rpath` 加上该库所在目录）。`VIDEOOUT_LOG=1` 打印日志。
 
 ## 许可证
 
