@@ -62,7 +62,7 @@ if pb := out.CopyPixelBuffer(); pb != 0 {
 |---|---|
 | 纹理异步关闭，过早 `mpv_terminate_destroy` 会 abort | `Close()` 阻塞到全部释放；宿主若先销毁 mpv，videoout 自己的弱客户端收到 shutdown，及时释放 render context，不会 abort |
 | 失败时 `exit(1)` | 全部返回错误，已创建的对象按相反顺序释放 |
-| HW 失败就没有画面 | `ModeAuto` 在打开时或运行中遇到 HW 故障会尝试 SW，切换成功会调用 `OnPathChange(PathSW, 原因)`。打开时两条路径都失败会返回 `ErrNoRenderer`；运行中两条路径都失败会调用 `OnPathChange(PathNone, err)` |
+| HW 失败就没有画面 | `ModeAuto` 在打开时或运行中遇到 HW 故障会尝试 SW，切换成功会调用 `OnPathChange(PathSW, 原因)`。打开时两条路径都失败会返回 `ErrNoRenderer`；运行中两条路径都失败会调用 `OnPathChange(PathNone, err)`，文件保持加载、`vid=no`（没有 render context 时选中视频轨会让 mpv 卸载文件），宿主接上自己的视频输出后再选回视频轨 |
 | resize 后旧 IOSurface 不释放 | 每个尺寸用独立的纹理缓存，旧缓存随旧缓冲一起释放；200 次 resize 内存基本不涨 |
 | SW 路径不旋转 | SW 路径设 `video-rotate=no`，按 `demux-rotation` 在 CPU 上旋转（1080p 约 2.7 ms），输出与 HW 一样是正的 |
 | 只用 `glFlush` | 发布前 `glFenceSync` + `glClientWaitSync`（1 秒超时，超时算一次渲染失败） |

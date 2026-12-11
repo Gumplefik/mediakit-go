@@ -87,7 +87,10 @@ type Options struct {
 	// OnPathChange is called after a fallback (to PathSW, with its cause),
 	// including at Open, or an active Output's failure (PathNone, with Err's
 	// error). Same goroutine as OnFrame. A startup notification may run
-	// before Open returns.
+	// before Open returns. After a runtime failure the file stays loaded
+	// with vid=no (selecting video with no render context would make mpv
+	// unload it); the host selects the track again once it has another
+	// video output.
 	OnPathChange func(p Path, cause error)
 	// TerminateOnClose transfers responsibility for destroying the handle to
 	// the Output after a successful Open. The host must not destroy it.

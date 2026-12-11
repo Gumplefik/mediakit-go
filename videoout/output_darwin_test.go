@@ -225,6 +225,13 @@ func TestOutputFailedRuntimeFallbackOnlyReportsFinalPath(t *testing.T) {
 		!strings.Contains(events[0].err.Error(), "hw: resizing") || !strings.Contains(events[0].err.Error(), "sw: resizing") {
 		t.Errorf("path events = %v; want one terminal event with both resize errors", events)
 	}
+	// The file stays loaded for the host, with its video track detached.
+	if vid, _ := e.h.GetPropertyString("vid"); vid != "no" {
+		t.Errorf("vid after failed fallback = %q, want no", vid)
+	}
+	if path, err := e.h.GetPropertyString("path"); err != nil || path == "" {
+		t.Errorf("file unloaded after failed fallback: path %q, %v", path, err)
+	}
 	e.finish()
 }
 

@@ -573,6 +573,10 @@ func (o *Output) pathFailed(p Path, cause error) {
 		return
 	}
 	if err := o.start(PathSW); err != nil {
+		// The track stays detached: selecting it with no render context
+		// makes mpv unload the file, and the host may want to keep playing
+		// it through an output of its own.
+		o.log.Warn("videoout: video track left detached", "vid", vid)
 		o.fail(fmt.Errorf("%w: hw: %w; %w", ErrNoRenderer, cause, err))
 		return
 	}
