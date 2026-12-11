@@ -7,7 +7,10 @@ import (
 	"log"
 	"runtime"
 
+	"github.com/Gumplefik/mediakit-go/internal/exitctl"
+	"github.com/Gumplefik/mediakit-go/internal/geom"
 	"github.com/Gumplefik/mediakit-go/internal/libmpv"
+	"github.com/Gumplefik/mediakit-go/video/internal/texture"
 )
 
 // TextureUpdateCallback ports VideoOutput.TextureUpdateCallback
@@ -43,7 +46,7 @@ type VideoOutput struct {
 	// callback while it runs ([weak self] loaded into that). dispose, the
 	// deinit, runs when the last one is released, on that thread: never
 	// while a job is queued or running.
-	arc
+	refCount
 
 	// port: DispatchQueue.main, which Swift reaches as a global.
 	main Dispatcher
@@ -52,7 +55,7 @@ type VideoOutput struct {
 	closeTexture func()
 	// port: the controller needs to observe initialization failures separately
 	// from the upstream resize notification.
-	initialization initialization
+	initialization exitctl.Initialization
 	// closed is closed once dispose has closed the texture. It has no
 	// upstream counterpart (ARC frees the texture whenever the last
 	// reference goes).
@@ -75,21 +78,21 @@ func newVideoOutput(handle int64, cfg VideoOutputConfiguration, registry Texture
 		currentSize:    Size{Width: 0, Height: 0},
 		main:           main,
 		closed:         make(chan struct{}),
-		initialization: newInitialization(),
+		initialization: exitctl.NewInitialization(),
 	}
 	// port: ARC; the reference returned to the caller.
-	vo.arc.init(vo.dispose)
+	vo.refCount.init(vo.dispose)
 
 	// port: OpaquePointer(bitPattern:) is nil for 0; assert(handle != nil,
 	// "handle casting") is compiled out in release builds, and handle! then
 	// crashes.
 	if handle == 0 {
-		panic(forceUnwrapPanic)
+		panic(exitctl.ForceUnwrapPanic)
 	}
 
 	vo.handle = libmpv.Handle(handle)
-	vo.width = copyDimension(cfg.Width)
-	vo.height = copyDimension(cfg.Height)
+	vo.width = geom.CopyDimension(cfg.Width)
+	vo.height = geom.CopyDimension(cfg.Height)
 	vo.enableHardwareAcceleration = cfg.EnableHardwareAcceleration
 	vo.registry = registry
 	// MediaKitVideoPlugin.swift:84-98: channel.invokeMethod("VideoOutput.Resize",
@@ -108,7 +111,7 @@ func newVideoOutput(handle int64, cfg VideoOutputConfiguration, registry Texture
 		if err != nil && onFailure != nil {
 			onFailure(vo)
 		}
-		vo.initialization.finish(err)
+		vo.initialization.Finish(err)
 	})
 	return vo
 }
@@ -116,7 +119,7 @@ func newVideoOutput(handle int64, cfg VideoOutputConfiguration, registry Texture
 // waitUntilInitialized returns after texture initialization and registration,
 // or returns the initialization error. Call from outside the dispatcher.
 func (vo *VideoOutput) waitUntilInitialized() error {
-	return vo.initialization.wait()
+	return vo.initialization.Wait()
 }
 
 // Release drops the reference NewVideoOutput returned.
@@ -166,7 +169,7 @@ func (vo *VideoOutput) dispose() {
 // size applies from the next job on the worker. A nil width or height means
 // the size mpv reports for the video.
 func (vo *VideoOutput) SetSize(width, height *int64) {
-	width, height = copyDimension(width), copyDimension(height)
+	width, height = geom.CopyDimension(width), geom.CopyDimension(height)
 	// port: ARC; the job holds self strongly until it has run.
 	vo.retain()
 	vo.worker.Enqueue(func() {
@@ -196,14 +199,14 @@ func (vo *VideoOutput) _init() error {
 
 	var sw *TextureSW
 	if enableHardwareAcceleration {
-		t, err := newTextureHW(
+		t, err := texture.CreateTextureHW(
 			int64(vo.handle),
 			// Use `weak self` to prevent memory leaks
 			vo.weakUpdateCallback,
 			vo.main,
 		)
 		if err != nil {
-			return waitForExitHandler(err)
+			return exitctl.WaitForExitHandler(err)
 		}
 		vo.texture = NewSafeResizableTexture(t)
 		vo.closeTexture = t.Close
@@ -224,12 +227,7 @@ func (vo *VideoOutput) _init() error {
 		if sw != nil {
 			// port: register only on success. On failure, the exit handler
 			// may still be running, and the dispatcher must not wait on it.
-			select {
-			case <-sw.initialization.done:
-				if sw.initialization.err != nil {
-					return
-				}
-			default:
+			if done, err := texture.SWInitializationResult(sw); !done || err != nil {
 				return
 			}
 		}
@@ -237,7 +235,7 @@ func (vo *VideoOutput) _init() error {
 	})
 	if sw != nil {
 		// port: only failure can still be waiting on the handler here.
-		return sw.initialization.wait()
+		return texture.WaitSWInitialization(sw)
 	}
 	return nil
 }

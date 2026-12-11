@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Gumplefik/mediakit-go/internal/dispatch"
 	"github.com/Gumplefik/mediakit-go/internal/libmpv"
 )
 
@@ -55,7 +56,7 @@ func (m *fakeManager) dispatcher() Dispatcher {
 }
 
 func (m *fakeManager) checkMain(what string) {
-	if goroutineID() != m.main.gid.Load() {
+	if !dispatch.IsCurrent(m.main) {
 		m.offMain = append(m.offMain, what)
 	}
 }

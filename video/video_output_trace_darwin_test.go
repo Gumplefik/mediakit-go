@@ -3,10 +3,12 @@
 package video
 
 import (
-	"github.com/Gumplefik/mediakit-go/internal/trace"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Gumplefik/mediakit-go/internal/testutil"
+	"github.com/Gumplefik/mediakit-go/internal/trace"
 )
 
 // Per R§2.3, render runs on the worker: every mpv_render_context_render
@@ -18,7 +20,7 @@ func TestVideoOutputRenderOnWorker(t *testing.T) {
 }
 
 func testVideoOutputRenderOnWorker(t *testing.T, hw bool) {
-	h := hwTestHandle(t)
+	h := testutil.HWTestHandle(t)
 	main := NewSerialQueue()
 	defer main.Close()
 	reg := newRecordingRegistry()

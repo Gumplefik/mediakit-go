@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/Gumplefik/mediakit-go/internal/libmpv"
+	"github.com/Gumplefik/mediakit-go/internal/testutil"
 )
 
 func TestControllerInitFailureKeepsDispatcherAndAllowsRetry(t *testing.T) {
@@ -19,7 +20,7 @@ func TestControllerInitFailureKeepsDispatcherAndAllowsRetry(t *testing.T) {
 
 func testControllerInitFailure(t *testing.T, finishHandler func(), wantDetail string) {
 	t.Helper()
-	h := hwTestHandle(t)
+	h := testutil.HWTestHandle(t)
 	defer h.TerminateDestroy()
 	occupied, err := h.NewSWRender()
 	if err != nil {
@@ -92,7 +93,7 @@ func testControllerInitFailure(t *testing.T, finishHandler func(), wantDetail st
 }
 
 func TestQueryDecoders(t *testing.T) {
-	h := hwTestHandle(t)
+	h := testutil.HWTestHandle(t)
 	defer h.TerminateDestroy()
 	decoders := queryDecoders(int64(h))
 	for _, name := range []string{"h264", "aac"} {
@@ -103,7 +104,7 @@ func TestQueryDecoders(t *testing.T) {
 }
 
 func TestQueryDecodersKeepsEmptyResultStableOnRetry(t *testing.T) {
-	h := hwTestHandle(t)
+	h := testutil.HWTestHandle(t)
 	defer h.TerminateDestroy()
 	uninitialized, err := libmpv.Create()
 	if err != nil {
@@ -129,7 +130,7 @@ func TestQueryDecodersKeepsEmptyResultStableOnRetry(t *testing.T) {
 
 // create → load rgb.mp4 → the id is set and rect becomes 64x48.
 func TestNativeVideoControllerEndToEnd(t *testing.T) {
-	h := hwTestHandle(t)
+	h := testutil.HWTestHandle(t)
 	main := NewSerialQueue()
 	defer main.Close()
 	reg := newRecordingRegistry()

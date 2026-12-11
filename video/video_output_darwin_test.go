@@ -11,6 +11,7 @@ import (
 	"github.com/Gumplefik/mediakit-go/internal/cf"
 	"github.com/Gumplefik/mediakit-go/internal/cv"
 	"github.com/Gumplefik/mediakit-go/internal/libmpv"
+	"github.com/Gumplefik/mediakit-go/internal/testutil"
 )
 
 // voEvent is one host callback: Register, Unregister, TextureFrameAvailable
@@ -45,7 +46,7 @@ func newRecordingRegistry() *recordingRegistry {
 }
 
 func (r *recordingRegistry) add(e voEvent) {
-	e.thread = testThreadID()
+	e.thread = testutil.ThreadID()
 	r.mu.Lock()
 	r.events = append(r.events, e)
 	r.mu.Unlock()
@@ -148,11 +149,11 @@ func TestVideoOutputManager(t *testing.T) {
 }
 
 func testVideoOutputManager(t *testing.T, hw bool) {
-	h := hwTestHandle(t)
+	h := testutil.HWTestHandle(t)
 	main := NewSerialQueue()
 	defer main.Close()
 	var mainThread uintptr
-	main.Sync(func() { mainThread = testThreadID() })
+	main.Sync(func() { mainThread = testutil.ThreadID() })
 
 	reg := newRecordingRegistry()
 	m := NewVideoOutputManager(reg, main, reg.onResize)
@@ -179,7 +180,7 @@ func testVideoOutputManager(t *testing.T, hw bool) {
 		t.Fatalf("registered texture is %T, want *SafeResizableTexture", tex)
 	}
 	var workerThread uintptr
-	onWorker(vo.worker, func() { workerThread = testThreadID() })
+	testutil.OnWorker(vo.worker, func() { workerThread = testutil.ThreadID() })
 	if workerThread == mainThread {
 		t.Fatal("worker runs on main")
 	}
@@ -270,7 +271,7 @@ func TestVideoOutputManagerUnknownHandle(t *testing.T) {
 // releases the map's reference only, and the teardown happens when the job
 // ends. Afterwards the texture's [weak self] update callback does nothing.
 func TestVideoOutputDisposeWaitsForJob(t *testing.T) {
-	h := hwTestHandle(t)
+	h := testutil.HWTestHandle(t)
 	main := NewSerialQueue()
 	defer main.Close()
 	reg := newRecordingRegistry()
@@ -323,7 +324,7 @@ func TestVideoOutputDisposeWaitsForJob(t *testing.T) {
 	}
 
 	main.Sync(vo.weakUpdateCallback)
-	if c := vo.count.Load(); c != 0 {
+	if c := vo.ref.Count(); c != 0 {
 		t.Fatalf("count after the deinit and a weak callback = %d, want 0", c)
 	}
 	time.Sleep(100 * time.Millisecond)
@@ -337,7 +338,7 @@ func TestVideoOutputDisposeWaitsForJob(t *testing.T) {
 // only: NewVideoOutput, SetSize, Release. Release reaches the deinit, the
 // Unregister and the texture close.
 func TestVideoOutputExportedLifecycle(t *testing.T) {
-	h := hwTestHandle(t)
+	h := testutil.HWTestHandle(t)
 	main := NewSerialQueue()
 	defer main.Close()
 	reg := newRecordingRegistry()
@@ -371,13 +372,13 @@ func TestVideoOutputExportedLifecycle(t *testing.T) {
 // The render context already on the handle makes
 // mpv_render_context_create in TextureHW.initMPV fail.
 func TestVideoOutputReleaseAfterExitInInit(t *testing.T) {
-	h := hwTestHandle(t)
+	h := testutil.HWTestHandle(t)
 	main := NewSerialQueue()
 	defer main.Close()
 
 	w := NewWorker()
 	var first *TextureHW
-	onWorker(w, func() { first = NewTextureHW(int64(h), func() {}, main) })
+	testutil.OnWorker(w, func() { first = NewTextureHW(int64(h), func() {}, main) })
 
 	exited := make(chan int, 1)
 	SetExitHandler(func(code int) {
@@ -413,7 +414,7 @@ func TestVideoOutputReleaseAfterExitInInit(t *testing.T) {
 		t.Fatalf("events = %v, want [Unregister(-1)]", e)
 	}
 
-	onWorker(w, first.Close)
+	testutil.OnWorker(w, first.Close)
 	w.Cancel()
 	w.Wait()
 	h.TerminateDestroy()

@@ -8,6 +8,8 @@ import (
 
 	"github.com/Gumplefik/mediakit-go/internal/cf"
 	"github.com/Gumplefik/mediakit-go/internal/cv"
+	"github.com/Gumplefik/mediakit-go/internal/testutil"
+	"github.com/Gumplefik/mediakit-go/video/internal/texture"
 )
 
 // Integration tests of plan §6.2: real libmpv, real CGL/GL, the whole of
@@ -202,20 +204,11 @@ func TestIntegrationRotation(t *testing.T) {
 // read on its worker, where Resize and Render run.
 func (p *testPlayer) workerContexts() []any {
 	var out []any
-	onWorker(p.vo.worker, func() {
-		switch c := p.vo.texture.child.(type) {
-		case *TextureHW:
-			for _, x := range c.textureContexts.owned() {
-				out = append(out, x)
-			}
-		case *TextureSW:
-			for _, x := range c.textureContexts.owned() {
-				out = append(out, x)
-			}
-		default:
+	testutil.OnWorker(p.vo.worker, func() {
+		var ok bool
+		if out, ok = texture.OwnedContexts(p.vo.texture); !ok {
 			// Errorf, not Fatalf: this runs on the VideoOutput's worker.
-			p.t.Errorf("texture is %T", c)
-			return
+			p.t.Errorf("texture is %T", p.vo.texture)
 		}
 	})
 	return out

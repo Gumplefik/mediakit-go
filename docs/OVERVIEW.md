@@ -30,14 +30,19 @@ listening-mcp 是一个桌面应用，视频播放走的是 mygo 的 `ui/video`�
 4. **移植。** 按任务逐个实现。每个任务都经过规格和质量两轮审核，最后整体审核一次，总结在 [`docs/plans/2026-12-10-mediakit-port-report.md`](plans/2026-12-10-mediakit-port-report.md)。
 5. **独立成仓库。**
    - 原来放在 mygo-mpv 的 `pkg/mediakit`，后来搬到本仓库，整理成 `video/` 和 `internal/`。
-   - 计划和报告写于搬家之前，里面的路径还是 `pkg/mediakit/...`，对应关系是 `pkg/mediakit/X` 对应本仓库的 `video/X`。
+   - 计划和报告写于搬家之前，里面的路径还是 `pkg/mediakit/...`，对应关系是 `pkg/mediakit/X` 对应本仓库的 `video/X`；之后 `video/` 又拆成了几个包，文件位置见第 4 节。
    - 计划和报告里的 `TraceStart` 等函数现在叫 `trace.Start` 等，在 `internal/trace` 里。
 
 ## 3. 目录
 
 | 路径 | 内容 |
 |---|---|
-| `video/` | 移植核心，包名 `video`。文件和 media_kit 一一对应，见第 4 节 |
+| `video/` | 对外的公开包 `video`：VideoOutput 编排层（Manager、Output、Controller、配置），并用类型别名和包装函数重新导出下面各包的公开名字。文件和 media_kit 一一对应，见第 4 节 |
+| `video/internal/texture/` | 纹理层：TextureHW、TextureSW 及其像素缓冲上下文、OpenGLHelpers、SafeResizableTexture、SwappableObjectManager，以及带调用记录的原生调用包装 |
+| `internal/dispatch` | 主线程队列替身（`Dispatcher`、`SerialQueue`）和移植的 `Worker` |
+| `internal/mpvhelpers` | 移植的 MPVHelpers 和 MPVVideoOutParams |
+| `internal/exitctl`、`internal/arc`、`internal/geom` | Swift 运行时的替身：可替换的退出处理和 Swift 陷阱、ARC 引用计数、CGSize |
+| `internal/testutil` | 各包共用的测试辅助 |
 | `video/testdata/trace/` | 8 份参考调用序列（golden）。由人照着 Swift 源码手写，另一位审核者也独立从源码推导过一遍 |
 | `internal/libmpv` | libmpv 的 purego 绑定，以及动态库加载 |
 | `internal/cf` | CoreFoundation 绑定（CFDictionary、CFRelease 等） |
@@ -51,26 +56,27 @@ listening-mcp 是一个桌面应用，视频播放走的是 mygo 的 `ui/video`�
 
 ## 4. 与 media_kit 的文件对应
 
-| media_kit | Go（`video/`） | 作用 |
+| media_kit | Go（相对仓库根目录） | 作用 |
 |---|---|---|
-| `VideoOutputManager.swift` | `video_output_manager_darwin.go`（非 darwin 平台用 `video_output_manager_stub.go`） | 按 mpv handle 管理多个 VideoOutput |
-| `VideoOutput.swift` | `video_output_darwin.go` | 一路视频输出：选 HW 或 SW 纹理、处理尺寸、通知新帧 |
-| `Worker.swift` | `worker.go` | 一条专用线程，串行执行重活 |
-| `SafeResizableTexture.swift`、`ResizableTextureProtocol.swift` | `safe_resizable_texture_darwin.go`、`resizable_texture_darwin.go` | 给 resize 和 render 加锁 |
-| `SwappableObjectManager.swift` | `swappable_object_manager.go` | 三缓冲轮换 |
-| `TextureHW.swift`、`gl/OpenGLHelpers.swift`、`gl/TextureGLContext.swift` | `texture_hw_darwin.go`、`opengl_helpers_darwin.go`、`texture_gl_context_darwin.go` | 硬件路径：OpenGL 渲染到 IOSurface 支撑的纹理 |
-| `TextureSW.swift`、`TextureSWContext.swift` | `texture_sw_darwin.go`、`texture_sw_context_darwin.go` | 软件路径：mpv 的 SW 接口写进 CVPixelBuffer |
-| `MPVHelpers.swift`、`MPVVideoOutParams.swift` | `mpv_helpers.go`、`mpv_video_out_params.go` | 错误检查，读取 `video-out-params` |
-| `VideoOutputConfiguration.swift` | `video_output_configuration.go` | 输出配置（宽、高、是否硬件加速） |
-| Dart `real.dart`（NativeVideoController）、`platform_video_controller.dart` | `native_video_controller.go`、`video_controller_configuration.go` | 设置 `vo`、`hwdec`、`vid`，创建输出，跟随视频尺寸和旋转 |
-| Dart `query_decoders.dart` | `query_decoders.go` | 查询解码器 |
-| Flutter 的 TextureRegistry 和 method channel | `registry.go`、`dispatcher.go` | 宿主接口：注册纹理、通知新帧、主线程队列 |
+| `VideoOutputManager.swift` | `video/video_output_manager_darwin.go`（非 darwin 平台用 `video_output_manager_stub.go`） | 按 mpv handle 管理多个 VideoOutput |
+| `VideoOutput.swift` | `video/video_output_darwin.go` | 一路视频输出：选 HW 或 SW 纹理、处理尺寸、通知新帧 |
+| `Worker.swift` | `internal/dispatch/worker.go` | 一条专用线程，串行执行重活 |
+| `SafeResizableTexture.swift`、`ResizableTextureProtocol.swift` | `video/internal/texture/` 的 `safe_resizable_texture_darwin.go`、`resizable_texture_darwin.go` | 给 resize 和 render 加锁 |
+| `SwappableObjectManager.swift` | `video/internal/texture/swappable_object_manager.go` | 三缓冲轮换 |
+| `TextureHW.swift`、`gl/OpenGLHelpers.swift`、`gl/TextureGLContext.swift` | `video/internal/texture/` 的 `texture_hw_darwin.go`、`opengl_helpers_darwin.go`、`texture_gl_context_darwin.go` | 硬件路径：OpenGL 渲染到 IOSurface 支撑的纹理 |
+| `TextureSW.swift`、`TextureSWContext.swift` | `video/internal/texture/` 的 `texture_sw_darwin.go`、`texture_sw_context_darwin.go` | 软件路径：mpv 的 SW 接口写进 CVPixelBuffer |
+| `MPVHelpers.swift`、`MPVVideoOutParams.swift` | `internal/mpvhelpers/` 的 `mpv_helpers.go`、`mpv_video_out_params.go` | 错误检查，读取 `video-out-params` |
+| `VideoOutputConfiguration.swift` | `video/video_output_configuration.go` | 输出配置（宽、高、是否硬件加速） |
+| Dart `real.dart`（NativeVideoController）、`platform_video_controller.dart` | `video/` 的 `native_video_controller.go`、`video_controller_configuration.go` | 设置 `vo`、`hwdec`、`vid`，创建输出，跟随视频尺寸和旋转 |
+| Dart `query_decoders.dart` | `video/query_decoders.go` | 查询解码器 |
+| Flutter 的 TextureRegistry 和 method channel | `video/registry.go`、`internal/dispatch/dispatcher.go` | 宿主接口：注册纹理、通知新帧、主线程队列 |
 
 辅助代码：
-- `arc.go`：引用计数，代替 Swift 的 ARC。
-- `exit.go`：可替换的退出处理。
-- `natives_darwin.go`：所有原生调用的包装，带调用记录。
-- `size.go`、`video_size.go`：尺寸计算。
+- `internal/arc`：引用计数，代替 Swift 的 ARC。
+- `internal/exitctl`：可替换的退出处理。
+- `video/internal/texture/natives_darwin.go`：所有原生调用的包装，带调用记录。
+- `internal/geom/size.go`、`video/video_size.go`：尺寸计算。
+- `video/api.go`、`video/api_darwin.go`：把内部包的公开名字重新导出，`video` 的对外 API 与拆分前相同。
 
 ## 5. 功能
 
@@ -173,7 +179,7 @@ GOOS=darwin go vet ./... && GOOS=windows go vet ./... && GOOS=linux go vet ./...
 - **集成测试：** 用真实视频跑两条路径，检查像素颜色、方向、旋转、变形像素（anamorphic）、resize、关闭，以及 7 种格式的矩阵。
 - **一致性测试。** HW 和 SW 各用四份 golden 检查 create、frame、resize、dispose 的原生调用序列。测试也核对连续帧的三缓冲轮换和关闭时的对象身份，并在四个象限中心与 ffmpeg 参考帧比较 RGB。
 
-2026-12-11 在基于 `f56c073` 的审核修复工作区验证。普通、trace 和 race 三组分别通过 133、149 和 126 项（含子测试），均无跳过。Darwin、Windows、Linux 的 vet 均通过。
+2026-12-11 在目录拆分后的工作区（基于 `75e6eee`）验证。普通、trace 和 race 三组分别通过 134、150 和 134 项（`go test -v` 中 `--- PASS` 的行数，含子测试），均无跳过。Darwin、Windows、Linux 的 vet 均通过。
 
 ## 9. 还没做的
 

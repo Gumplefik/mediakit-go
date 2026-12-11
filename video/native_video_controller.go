@@ -10,6 +10,8 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/Gumplefik/mediakit-go/internal/exitctl"
+	"github.com/Gumplefik/mediakit-go/internal/geom"
 	"github.com/Gumplefik/mediakit-go/internal/libmpv"
 )
 
@@ -57,7 +59,7 @@ type NativeVideoController struct {
 	manager       videoOutputManager
 
 	// port: concurrent Go callers share the creation result for this handle.
-	creation initialization
+	creation exitctl.Initialization
 
 	// port: the dispatcher orders size changes like Dart's isolate. mu
 	// also protects fields read by goroutines outside the dispatcher.
@@ -96,7 +98,7 @@ func newNativeVideoController(handle libmpv.Handle, configuration VideoControlle
 		handle:                      handle,
 		configuration:               configuration,
 		manager:                     manager,
-		creation:                    newInitialization(),
+		creation:                    exitctl.NewInitialization(),
 		width:                       configuration.Width,
 		height:                      configuration.Height,
 		idListeners:                 map[int]func(){},
@@ -150,8 +152,8 @@ func createNativeVideoController(h libmpv.Handle, configuration VideoControllerC
 		Vo:    &vo,
 		Hwdec: &hwdec,
 	})
-	configuration.Width = copyDimension(configuration.Width)
-	configuration.Height = copyDimension(configuration.Height)
+	configuration.Width = geom.CopyDimension(configuration.Width)
+	configuration.Height = geom.CopyDimension(configuration.Height)
 
 	// Retrieve the native handle of the Player.
 	handle := int64(h)
@@ -248,7 +250,7 @@ func createNativeVideoController(h libmpv.Handle, configuration VideoControllerC
 			nativeVideoControllersMu.Lock()
 			delete(nativeVideoControllers, handle)
 			nativeVideoControllersMu.Unlock()
-			controller.creation.finish(err)
+			controller.creation.Finish(err)
 			return nil, err
 		}
 	}
@@ -256,12 +258,12 @@ func createNativeVideoController(h libmpv.Handle, configuration VideoControllerC
 	controller.removeIDListener(listenerID)
 
 	// Return the VideoController.
-	controller.creation.finish(nil)
+	controller.creation.Finish(nil)
 	return controller, nil
 }
 
 func (c *NativeVideoController) waitForCreation() (*NativeVideoController, error) {
-	if err := c.creation.wait(); err != nil {
+	if err := c.creation.Wait(); err != nil {
 		return nil, err
 	}
 	return c, nil
@@ -321,7 +323,7 @@ func (c *NativeVideoController) OnVideoParams(dw, dh, rotate int64) {
 // the ordering of Dart's isolate. Call from outside the dispatcher unless
 // it supports inline Sync.
 func (c *NativeVideoController) SetSize(width, height *int) {
-	width, height = copyDimension(width), copyDimension(height)
+	width, height = geom.CopyDimension(width), geom.CopyDimension(height)
 	c.manager.dispatcher().Sync(func() {
 		c.mu.Lock()
 		if dartIntEqual(c.width, width) && dartIntEqual(c.height, height) {
@@ -381,7 +383,7 @@ func OnVideoOutputResize(handle, id int64, width, height float64) {
 	// unspecified, this prints the keys in the order the Swift source lists
 	// them.
 	log.Printf("{handle: %d, id: %d, rect: {top: 0, left: 0, width: %s, height: %s}}",
-		handle, id, cgFloatDescription(width), cgFloatDescription(height))
+		handle, id, geom.CGFloatDescription(width), geom.CGFloatDescription(height))
 
 	// Notify about updated texture ID & rect.
 	// port: Swift sends left and top as 0; `* 1.0` is a no-op on float64.

@@ -10,10 +10,15 @@ A faithful Go port of the native video rendering core of [media_kit](https://git
 
 | Path | What it is |
 |---|---|
-| `video/` | The ported core, package `video` (media_kit_video). File names follow the upstream files. |
+| `video/` | The public package `video`: the VideoOutput orchestration (manager, output, controller, configuration) and re-exports of everything below. File names follow the upstream files. |
+| `video/internal/texture/` | TextureHW and TextureSW, their pixel-buffer contexts, OpenGLHelpers, SafeResizableTexture and SwappableObjectManager, plus the traced native-call wrappers. |
 | `video/testdata/trace/` | The golden call sequences, written by hand from the Swift source. |
+| `internal/dispatch/` | The main-queue stand-in (`Dispatcher`, `SerialQueue`) and the ported `Worker`. |
+| `internal/mpvhelpers/` | The ported MPVHelpers and MPVVideoOutParams. |
+| `internal/exitctl/`, `internal/arc/`, `internal/geom/` | Swift runtime stand-ins: the replaceable `exit`, ARC reference counting, and `CGSize`. |
 | `internal/cf`, `internal/cgl`, `internal/cv`, `internal/libmpv` | purego bindings for CoreFoundation, CGL/OpenGL, CoreVideo and libmpv. |
 | `internal/trace/` | The native-call recorder the consistency tests use; it records only with the `mediakit_trace` tag. |
+| `internal/testutil/` | Test helpers shared by the packages above. |
 | `testdata/` | Test videos. |
 
 ```go
