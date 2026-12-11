@@ -64,6 +64,8 @@ func newSW(nat *natives, log *slog.Logger, fr *frames, h libmpv.Handle, update f
 	return r, nil
 }
 
+func (r *swRenderer) context() libmpv.RenderContext { return r.mpv }
+
 func (r *swRenderer) path() Path { return PathSW }
 
 func (r *swRenderer) setGPU(uint64) error { return nil }

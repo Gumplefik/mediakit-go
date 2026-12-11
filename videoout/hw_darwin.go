@@ -117,6 +117,8 @@ func newHW(nat *natives, log *slog.Logger, fr *frames, h libmpv.Handle, gpu uint
 	return r, nil
 }
 
+func (r *hwRenderer) context() libmpv.RenderContext { return r.mpv }
+
 func (r *hwRenderer) path() Path { return PathHW }
 
 // checkRenderer fails if the context runs on a renderer that is not a

@@ -65,6 +65,8 @@ type Options struct {
 	Mode Mode
 	// Width and Height fix the output size in pixels, as displayed (after
 	// rotation). Zero follows the video's display size; each is independent.
+	// With both set, frames are drawn at that size even before mpv reports
+	// the video's size.
 	Width, Height int
 	// Hwdec is mpv's hwdec. Empty picks videotoolbox for the HW path and
 	// videotoolbox-copy for the SW path, switching on fallback.

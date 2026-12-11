@@ -1,0 +1,433 @@
+package videoout
+
+import (
+	"errors"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/Gumplefik/mediakit-go/internal/libmpv"
+)
+
+// outEnv is an Output on a real mpv handle, with a ledger.
+type outEnv struct {
+	t      *testing.T
+	h      libmpv.Handle
+	l      *ledger
+	n      *natives
+	o      *Output
+	frames atomic.Int64
+
+	mu    sync.Mutex
+	paths []pathEvent
+}
+
+func newOutEnv(t *testing.T) *outEnv {
+	t.Helper()
+	e := &outEnv{t: t, h: newHandle(t), l: newLedger()}
+	e.n = e.l.instrument(realNatives())
+	return e
+}
+
+func (e *outEnv) open(opt Options) error {
+	if opt.Logger == nil {
+		opt.Logger = testLogger()
+	}
+	userFrame, userPath := opt.OnFrame, opt.OnPathChange
+	opt.OnFrame = func() {
+		e.frames.Add(1)
+		if userFrame != nil {
+			userFrame()
+		}
+	}
+	opt.OnPathChange = func(p Path, err error) {
+		e.mu.Lock()
+		e.paths = append(e.paths, pathEvent{p, err})
+		e.mu.Unlock()
+		if userPath != nil {
+			userPath(p, err)
+		}
+	}
+	var err error
+	e.o, err = open(e.h, opt, e.n)
+	return err
+}
+
+// waitFrame waits for a frame of w x h after now and returns it retained.
+func (e *outEnv) waitFrame(w, h int) uintptr {
+	e.t.Helper()
+	var pb uintptr
+	waitFor(e.t, "a frame", func() bool {
+		if pb != 0 {
+			e.n.release(pb)
+		}
+		pb = e.o.CopyPixelBuffer()
+		if pb == 0 {
+			return false
+		}
+		_, gw, gh := pixel(e.t, pb, 0, 0)
+		return gw == w && gh == h
+	})
+	return pb
+}
+
+func (e *outEnv) pathEvents() []pathEvent {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return append([]pathEvent(nil), e.paths...)
+}
+
+// finish closes the Output, destroys mpv and checks the ledger.
+func (e *outEnv) finish() {
+	e.t.Helper()
+	if e.o != nil {
+		e.o.Close()
+	}
+	e.h.TerminateDestroy()
+	e.l.assertNoLeaks(e.t)
+}
+
+func TestOutputPaths(t *testing.T) {
+	for _, mode := range []Mode{ModeHWOnly, ModeSWOnly} {
+		want := map[Mode]Path{ModeHWOnly: PathHW, ModeSWOnly: PathSW}[mode]
+		t.Run(want.String(), func(t *testing.T) {
+			e := newOutEnv(t)
+			if err := e.open(Options{Mode: mode}); err != nil {
+				t.Fatal(err)
+			}
+			if e.o.Path() != want {
+				t.Fatalf("path %v, want %v", e.o.Path(), want)
+			}
+			load(t, e.h, true, "mediakit", "quadrants.mkv")
+			pb := e.waitFrame(64, 48)
+			checkQuadrants(t, pb, 64, 48, [4]rgb{red, green, blue, white})
+			e.n.release(pb)
+			if w, h := e.o.Size(); w != 64 || h != 48 {
+				t.Errorf("Size = %dx%d", w, h)
+			}
+			if e.frames.Load() == 0 {
+				t.Error("no OnFrame")
+			}
+
+			// Rotated: upright on both paths.
+			load(t, e.h, true, "mediakit", "quadrants_rot90.mp4")
+			pb = e.waitFrame(48, 64)
+			checkQuadrants(t, pb, 48, 64, [4]rgb{green, white, red, blue})
+			e.n.release(pb)
+
+			// A fixed size.
+			e.o.SetSize(100, 80)
+			pb = e.waitFrame(100, 80)
+			e.n.release(pb)
+			e.o.SetSize(0, 0)
+			e.n.release(e.waitFrame(48, 64))
+
+			hwdec, _ := e.h.GetPropertyString("hwdec")
+			if wantHwdec := map[Path]string{PathHW: "videotoolbox", PathSW: "videotoolbox-copy"}[want]; hwdec != wantHwdec {
+				t.Errorf("hwdec = %q, want %q", hwdec, wantHwdec)
+			}
+			e.o.Close()
+			if e.o.Path() != PathNone || !errors.Is(e.o.Err(), ErrClosed) {
+				t.Errorf("after Close: %v, %v", e.o.Path(), e.o.Err())
+			}
+			if pb := e.o.CopyPixelBuffer(); pb != 0 {
+				t.Error("a frame after Close")
+			}
+			// Close restored mpv's properties.
+			if hwdec, _ := e.h.GetPropertyString("hwdec"); hwdec == "videotoolbox-copy" || hwdec == "videotoolbox" {
+				t.Errorf("hwdec not restored: %q", hwdec)
+			}
+			if rot, _ := e.h.GetPropertyString("video-rotate"); rot == "no" {
+				t.Error("video-rotate not restored")
+			}
+			e.finish()
+		})
+	}
+}
+
+// The HW path cannot be created: Auto uses SW.
+func TestOutputFallbackAtOpen(t *testing.T) {
+	for _, op := range []string{"choosePixelFormat", "createContext", "renderCreate:opengl", "currentRenderer"} {
+		t.Run(op, func(t *testing.T) {
+			e := newOutEnv(t)
+			e.l.failOn(op, 1, -1)
+			if err := e.open(Options{}); err != nil {
+				t.Fatal(err)
+			}
+			if e.o.Path() != PathSW {
+				t.Fatalf("path %v", e.o.Path())
+			}
+			load(t, e.h, true, "mediakit", "quadrants_rot90.mp4")
+			pb := e.waitFrame(48, 64)
+			checkQuadrants(t, pb, 48, 64, [4]rgb{green, white, red, blue})
+			e.n.release(pb)
+			e.finish()
+		})
+	}
+}
+
+// Every path fails at Open: ErrNoRenderer with both causes, nothing
+// leaked, and the player still works.
+func TestOutputNoRenderer(t *testing.T) {
+	for _, tc := range []struct {
+		mode  Mode
+		fails []string
+		want  []string
+	}{
+		{ModeAuto, []string{"renderCreate:opengl", "renderCreate:sw"}, []string{"hw:", "sw:"}},
+		{ModeHWOnly, []string{"createTextureCache"}, []string{"hw:", "CVOpenGLTextureCacheCreate"}},
+		{ModeSWOnly, []string{"renderCreate:sw"}, []string{"sw:"}},
+	} {
+		t.Run(strings.Join(tc.fails, ","), func(t *testing.T) {
+			e := newOutEnv(t)
+			for _, op := range tc.fails {
+				e.l.failOn(op, 1, -1)
+			}
+			err := e.open(Options{Mode: tc.mode})
+			if !errors.Is(err, ErrNoRenderer) {
+				t.Fatalf("err = %v", err)
+			}
+			for _, w := range tc.want {
+				if !strings.Contains(err.Error(), w) {
+					t.Errorf("err %q lacks %q", err, w)
+				}
+			}
+			if e.o != nil {
+				t.Fatal("an Output with an error")
+			}
+			// The handle is still usable, with its properties back.
+			if hwdec, _ := e.h.GetPropertyString("hwdec"); strings.HasPrefix(hwdec, "videotoolbox") {
+				t.Errorf("hwdec left at %q", hwdec)
+			}
+			e.l.clearFaults()
+			if err := e.open(Options{}); err != nil {
+				t.Fatalf("Open after a failed Open: %v", err)
+			}
+			e.finish()
+		})
+	}
+}
+
+// mpv allows one render context per player: a second Output fails for
+// real, on both paths.
+func TestOutputSecondOpenFails(t *testing.T) {
+	e := newOutEnv(t)
+	if err := e.open(Options{}); err != nil {
+		t.Fatal(err)
+	}
+	o2, err := open(e.h, Options{Logger: testLogger()}, e.n)
+	if !errors.Is(err, ErrNoRenderer) || o2 != nil {
+		t.Fatalf("second Open: %v, %v", o2, err)
+	}
+	t.Log(err)
+	load(t, e.h, true, "mediakit", "quadrants.mkv")
+	pb := e.waitFrame(64, 48)
+	checkQuadrants(t, pb, 64, 48, [4]rgb{red, green, blue, white})
+	e.n.release(pb)
+	e.finish()
+}
+
+// The HW path keeps failing while playing: it falls back to SW and the
+// picture continues, upright.
+func TestOutputRuntimeFallback(t *testing.T) {
+	for _, op := range []string{"renderRender:opengl", "clientWaitSync", "currentRenderer", "getError"} {
+		for _, pause := range []bool{true, false} {
+			name := op + "/playing"
+			if pause {
+				name = op + "/paused"
+			}
+			t.Run(name, func(t *testing.T) {
+				e := newOutEnv(t)
+				if err := e.open(Options{}); err != nil {
+					t.Fatal(err)
+				}
+				load(t, e.h, pause, "mediakit", "quadrants_rot90.mp4")
+				e.n.release(e.waitFrame(48, 64))
+				if e.o.Path() != PathHW {
+					t.Fatalf("path %v", e.o.Path())
+				}
+				e.l.failOn(op, e.l.count(op)+1, -1)
+				e.o.SetSize(50, 66) // a redraw, for the paused case
+				waitFor(t, "fallback", func() bool { return e.o.Path() == PathSW })
+				pb := e.waitFrame(50, 66)
+				checkQuadrants(t, pb, 50, 66, [4]rgb{green, white, red, blue})
+				e.n.release(pb)
+				waitFor(t, "OnPathChange", func() bool { return len(e.pathEvents()) == 1 })
+				if ev := e.pathEvents()[0]; ev.p != PathSW || ev.err == nil {
+					t.Errorf("OnPathChange(%v, %v)", ev.p, ev.err)
+				}
+				if hwdec, _ := e.h.GetPropertyString("hwdec"); hwdec != "videotoolbox-copy" {
+					t.Errorf("hwdec %q after fallback", hwdec)
+				}
+				e.finish()
+			})
+		}
+	}
+}
+
+// The SW path keeps failing: the Output fails, and says so.
+func TestOutputRuntimeFailure(t *testing.T) {
+	for _, mode := range []Mode{ModeSWOnly, ModeHWOnly} {
+		t.Run(map[Mode]string{ModeSWOnly: "sw", ModeHWOnly: "hw"}[mode], func(t *testing.T) {
+			e := newOutEnv(t)
+			if err := e.open(Options{Mode: mode}); err != nil {
+				t.Fatal(err)
+			}
+			load(t, e.h, false, "mediakit", "quadrants.mkv")
+			e.n.release(e.waitFrame(64, 48))
+			op := map[Mode]string{ModeSWOnly: "renderRender:sw", ModeHWOnly: "renderRender:opengl"}[mode]
+			e.l.failOn(op, e.l.count(op)+1, -1)
+			waitFor(t, "failure", func() bool { return e.o.Path() == PathNone })
+			if !errors.Is(e.o.Err(), ErrNoRenderer) {
+				t.Errorf("Err = %v", e.o.Err())
+			}
+			waitFor(t, "OnPathChange", func() bool { return len(e.pathEvents()) == 1 })
+			if ev := e.pathEvents()[0]; ev.p != PathNone || !errors.Is(ev.err, ErrNoRenderer) {
+				t.Errorf("OnPathChange(%v, %v)", ev.p, ev.err)
+			}
+			if err := e.o.SetGPU(1); !errors.Is(err, ErrNoRenderer) {
+				t.Errorf("SetGPU after failure = %v", err)
+			}
+			e.finish()
+		})
+	}
+}
+
+// The host destroys mpv without Close: the Output lets go in time (mpv
+// would abort otherwise) and reports it.
+func TestOutputHostDestroysFirst(t *testing.T) {
+	for _, mode := range []Mode{ModeHWOnly, ModeSWOnly} {
+		t.Run(map[Mode]string{ModeSWOnly: "sw", ModeHWOnly: "hw"}[mode], func(t *testing.T) {
+			e := newOutEnv(t)
+			if err := e.open(Options{Mode: mode}); err != nil {
+				t.Fatal(err)
+			}
+			load(t, e.h, false, "mediakit", "quadrants.mkv")
+			e.n.release(e.waitFrame(64, 48))
+			e.h.TerminateDestroy()
+			if e.o.Path() != PathNone || !errors.Is(e.o.Err(), ErrShutdown) {
+				t.Errorf("after the host's destroy: %v, %v", e.o.Path(), e.o.Err())
+			}
+			waitFor(t, "OnPathChange", func() bool { return len(e.pathEvents()) == 1 })
+			e.o.Close()
+			e.l.assertNoLeaks(t)
+		})
+	}
+}
+
+func TestOutputTerminateOnClose(t *testing.T) {
+	e := newOutEnv(t)
+	if err := e.open(Options{TerminateOnClose: true}); err != nil {
+		t.Fatal(err)
+	}
+	load(t, e.h, false, "mediakit", "quadrants.mkv")
+	e.n.release(e.waitFrame(64, 48))
+	e.o.Close()
+	e.l.assertNoLeaks(t)
+}
+
+// Close from OnFrame, from OnPathChange, and many at once.
+func TestOutputCloseAnywhere(t *testing.T) {
+	t.Run("OnFrame", func(t *testing.T) {
+		e := newOutEnv(t)
+		closed := make(chan struct{})
+		var once sync.Once
+		err := e.open(Options{OnFrame: func() {
+			once.Do(func() { e.o.Close(); close(closed) })
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		load(t, e.h, false, "mediakit", "quadrants.mkv")
+		select {
+		case <-closed:
+		case <-time.After(10 * time.Second):
+			t.Fatal("no frame")
+		}
+		e.finish()
+	})
+	t.Run("OnPathChange", func(t *testing.T) {
+		e := newOutEnv(t)
+		closed := make(chan struct{})
+		err := e.open(Options{Mode: ModeSWOnly, OnPathChange: func(Path, error) {
+			e.o.Close()
+			close(closed)
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		load(t, e.h, false, "mediakit", "quadrants.mkv")
+		e.n.release(e.waitFrame(64, 48))
+		e.l.failOn("renderRender:sw", 1, -1)
+		select {
+		case <-closed:
+		case <-time.After(10 * time.Second):
+			t.Fatal("no OnPathChange")
+		}
+		e.finish()
+	})
+	t.Run("concurrent", func(t *testing.T) {
+		e := newOutEnv(t)
+		if err := e.open(Options{}); err != nil {
+			t.Fatal(err)
+		}
+		load(t, e.h, false, "mediakit", "quadrants.mkv")
+		e.n.release(e.waitFrame(64, 48))
+		var wg sync.WaitGroup
+		for range 8 {
+			wg.Add(3)
+			go func() { defer wg.Done(); e.o.Close() }()
+			go func() { defer wg.Done(); e.o.SetGPU(0) }()
+			go func() {
+				defer wg.Done()
+				if pb := e.o.CopyPixelBuffer(); pb != 0 {
+					e.n.release(pb)
+				}
+			}()
+		}
+		wg.Wait()
+		if err := e.o.SetGPU(0); !errors.Is(err, ErrClosed) {
+			t.Errorf("SetGPU after Close = %v", err)
+		}
+		e.finish()
+	})
+}
+
+// A frame the host holds outlives Close and mpv.
+func TestOutputFrameOutlivesClose(t *testing.T) {
+	e := newOutEnv(t)
+	if err := e.open(Options{}); err != nil {
+		t.Fatal(err)
+	}
+	load(t, e.h, true, "mediakit", "quadrants.mkv")
+	pb := e.waitFrame(64, 48)
+	e.o.Close()
+	e.h.TerminateDestroy()
+	checkQuadrants(t, pb, 64, 48, [4]rgb{red, green, blue, white})
+	e.n.release(pb)
+	e.l.assertNoLeaks(t)
+}
+
+// Buffers of the new size cannot be made: HW falls back, SW fails.
+func TestOutputResizeFailure(t *testing.T) {
+	e := newOutEnv(t)
+	if err := e.open(Options{}); err != nil {
+		t.Fatal(err)
+	}
+	load(t, e.h, true, "mediakit", "quadrants.mkv")
+	e.n.release(e.waitFrame(64, 48))
+	e.l.failOn("createTexture", e.l.count("createTexture")+1, -1)
+	e.o.SetSize(70, 50)
+	waitFor(t, "fallback", func() bool { return e.o.Path() == PathSW })
+	e.n.release(e.waitFrame(70, 50))
+	e.l.failOn("createPixelBuffer", e.l.count("createPixelBuffer")+1, -1)
+	e.o.SetSize(72, 52)
+	waitFor(t, "failure", func() bool { return e.o.Path() == PathNone })
+	waitFor(t, "OnPathChange", func() bool { return len(e.pathEvents()) == 2 })
+	if ev := e.pathEvents(); ev[0].p != PathSW || ev[1].p != PathNone {
+		t.Errorf("path events %v", ev)
+	}
+	e.finish()
+}
