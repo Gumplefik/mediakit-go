@@ -246,6 +246,16 @@ func TestOutputRuntimeFallback(t *testing.T) {
 				}
 				load(t, e.h, pause, "mediakit", "quadrants_rot90.mp4")
 				e.n.release(e.waitFrame(48, 64))
+				if pause {
+					if err := e.h.Command("seek", "0.4", "absolute+exact"); err != nil {
+						t.Fatal(err)
+					}
+					waitFor(t, "paused playback position", func() bool {
+						pos, err := e.h.GetDouble("time-pos")
+						return err == nil && pos >= 0.399 && pos <= 0.401
+					})
+				}
+				before := e.o.frames.count()
 				if e.o.Path() != PathHW {
 					t.Fatalf("path %v", e.o.Path())
 				}
@@ -255,6 +265,17 @@ func TestOutputRuntimeFallback(t *testing.T) {
 				pb := e.waitFrame(50, 66)
 				checkQuadrants(t, pb, 50, 66, [4]rgb{green, white, red, blue})
 				e.n.release(pb)
+				if pause {
+					pos, err := e.h.GetDouble("time-pos")
+					if err != nil || pos < 0.399 || pos > 0.401 {
+						t.Errorf("paused position after fallback = %v, %v, want 0.4 s", pos, err)
+					}
+				} else {
+					count := e.o.frames.count()
+					waitFor(t, "continued frames after fallback", func() bool {
+						return e.o.frames.count() > count && count > before
+					})
+				}
 				waitFor(t, "OnPathChange", func() bool { return len(e.pathEvents()) == 1 })
 				if ev := e.pathEvents()[0]; ev.p != PathSW || ev.err == nil {
 					t.Errorf("OnPathChange(%v, %v)", ev.p, ev.err)

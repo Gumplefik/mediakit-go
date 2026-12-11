@@ -54,6 +54,8 @@ type Output struct {
 	// force: draw even if mpv has no new frame (after a resize, a GPU
 	// change, a failure or a skipped frame).
 	force bool
+	// After a renderer switch, wait for mpv to supply a frame before redrawing.
+	waitFrame bool
 
 	jmu        sync.RWMutex // guards sending on jobs against closing it
 	jobsClosed bool
@@ -228,9 +230,11 @@ func (o *Output) renderLoop(done chan struct{}) {
 
 // renderFrame renders if mpv has a frame, or if retry fired.
 func (o *Output) renderFrame(retry *<-chan time.Time) {
-	if o.nat.renderUpdate(o.r.context())&libmpv.UpdateFrame == 0 && !o.force {
+	newFrame := o.nat.renderUpdate(o.r.context())&libmpv.UpdateFrame != 0
+	if !newFrame && (o.waitFrame || !o.force) {
 		return
 	}
+	o.waitFrame = false
 	o.force = false
 	err := o.r.render()
 	switch {
@@ -513,9 +517,20 @@ func (o *Output) pathFailed(p Path, cause error) {
 		return
 	}
 	o.log.Warn("videoout: HW path failed, falling back to SW", "err", cause)
-	// Freeing the OpenGL render context makes mpv set vid=no.
-	vid, _ := o.c.GetPropertyString("vid")
-	o.do(o.closeRenderer)
+	// Detach the video track before freeing an active context. Otherwise mpv
+	// treats the lost video output as a track error and can unload the file.
+	vid, err := o.c.GetPropertyString("vid")
+	if err == nil {
+		err = o.c.SetPropertyString("vid", "no")
+	}
+	o.do(func() {
+		o.closeRenderer()
+		o.waitFrame = true
+	})
+	if err != nil {
+		o.fail(fmt.Errorf("%w: hw: %w; detaching video: %w", ErrNoRenderer, cause, err))
+		return
+	}
 	o.setPath(PathSW, nil) // readParams and applySize see the new path
 	if err := o.start(PathSW); err != nil {
 		o.fail(fmt.Errorf("%w: hw: %w; %w", ErrNoRenderer, cause, err))
@@ -525,10 +540,12 @@ func (o *Output) pathFailed(p Path, cause error) {
 		return // the SW path failed too, while starting
 	}
 	if vid != "" && vid != "no" {
-		o.setProp("vid", vid)
+		if err := o.c.SetPropertyString("vid", vid); err != nil {
+			o.do(o.closeRenderer)
+			o.fail(fmt.Errorf("%w: hw: %w; reattaching video: %w", ErrNoRenderer, cause, err))
+			return
+		}
 	}
-	o.readParams()
-	o.applySize()
 	o.notifyPath(PathSW, cause)
 }
 

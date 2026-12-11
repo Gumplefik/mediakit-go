@@ -143,8 +143,14 @@ func pixel(t *testing.T, pb uintptr, x, y int) (c rgb, w, h int) {
 }
 
 func near(a, b rgb) bool {
-	d := func(x, y uint8) bool { return x-y < 40 || y-x < 40 }
+	d := func(x, y uint8) bool { return int(x)-int(y) < 40 && int(y)-int(x) < 40 }
 	return d(a.r, b.r) && d(a.g, b.g) && d(a.b, b.b)
+}
+
+func TestColorComparisonRejectsOppositeChannels(t *testing.T) {
+	if near(black, white) || near(white, black) || near(red, blue) {
+		t.Fatal("opposite colors compared equal")
+	}
 }
 
 // checkQuadrants checks the centre of each quadrant of pb: top-left,
