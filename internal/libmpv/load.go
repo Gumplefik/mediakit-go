@@ -17,21 +17,44 @@ var ErrUnavailable = errors.New("libmpv unavailable")
 
 const libName = "libmpv.2.dylib"
 
-var (
-	loadOnce sync.Once
-	loadErr  error
-)
+type libraryIdentity struct {
+	path string
+	file os.FileInfo
+}
 
-// Load opens libmpv once. It tries paths first, then the Frameworks directory
-// next to the executable, then the Homebrew and MacPorts install locations.
-// The result of the first call is returned by every later call.
+var loadedLibrary struct {
+	sync.Mutex
+	identity libraryIdentity
+}
+
+// Load binds one libmpv image for the process. Explicit paths are the only
+// candidates when provided. After binding, an explicit request must name the
+// same file. Unsuccessful attempts do not prevent later calls from retrying.
 func Load(paths ...string) error {
-	loadOnce.Do(func() {
-		candidates := append([]string{}, paths...)
-		candidates = append(candidates, defaultPaths()...)
-		loadErr = loadFrom(candidates)
-	})
-	return loadErr
+	loadedLibrary.Lock()
+	defer loadedLibrary.Unlock()
+
+	if bound := loadedLibrary.identity; bound.file != nil {
+		if len(paths) == 0 {
+			return nil
+		}
+		for _, path := range paths {
+			if file, err := os.Stat(path); err == nil && os.SameFile(bound.file, file) {
+				return nil
+			}
+		}
+		return fmt.Errorf("%w: already bound to %q, which does not match any requested path %q",
+			ErrUnavailable, bound.path, paths)
+	}
+
+	if len(paths) == 0 {
+		paths = defaultPaths()
+	}
+	bound, err := loadFrom(paths)
+	if err == nil {
+		loadedLibrary.identity = bound
+	}
+	return err
 }
 
 func defaultPaths() []string {
@@ -48,55 +71,100 @@ func defaultPaths() []string {
 
 // loadFrom tries each path in order and binds the first library whose client
 // API major version is 2.
-func loadFrom(paths []string) error {
+func loadFrom(paths []string) (libraryIdentity, error) {
 	var errs []error
 	for _, p := range paths {
-		lib, err := openLibrary(p)
+		path, err := filepath.Abs(p)
 		if err != nil {
 			errs = append(errs, err)
 			continue
 		}
-		major, err := bind(lib)
+		file, err := os.Stat(path)
 		if err != nil {
-			errs = append(errs, fmt.Errorf("%s: %w", p, err))
+			errs = append(errs, err)
 			continue
 		}
-		if major != 2 {
-			errs = append(errs, fmt.Errorf("%s: client API major %d, want 2", p, major))
+		lib, err := openLibrary(path)
+		if err != nil {
+			errs = append(errs, err)
 			continue
 		}
-		return nil
+		if err := bind(lib, file); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", path, err))
+			closeLibrary(lib)
+			continue
+		}
+		return libraryIdentity{path: path, file: file}, nil
 	}
-	return fmt.Errorf("%w: %w", ErrUnavailable, errors.Join(errs...))
+	return libraryIdentity{}, fmt.Errorf("%w: %w", ErrUnavailable, errors.Join(errs...))
 }
 
-// bind registers every libmpv function used by this package. A missing
-// symbol surfaces as an error instead of a panic.
-func bind(lib uintptr) (major uint64, err error) {
-	defer func() {
-		if r := recover(); r != nil {
-			err = fmt.Errorf("binding symbols: %v", r)
+// bind publishes the function table only after checking the loaded image,
+// version, and all required symbols.
+func bind(lib uintptr, requested os.FileInfo) error {
+	versionSymbol, err := lookupSymbol(lib, "mpv_client_api_version")
+	if err != nil {
+		return err
+	}
+	path, err := libraryPath(versionSymbol)
+	if err != nil {
+		return err
+	}
+	actual, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(requested, actual) {
+		return fmt.Errorf("mpv_client_api_version resolved in a different library %q", path)
+	}
+	var version func() uint64
+	purego.RegisterFunc(&version, versionSymbol)
+	if major := version() >> 16; major != 2 {
+		return fmt.Errorf("client API major %d, want 2", major)
+	}
+
+	functions := []struct {
+		name   string
+		target any
+	}{
+		{"mpv_error_string", &mpvErrorString},
+		{"mpv_free", &mpvFree},
+		{"mpv_create", &mpvCreate},
+		{"mpv_initialize", &mpvInitialize},
+		{"mpv_terminate_destroy", &mpvTerminateDestroy},
+		{"mpv_set_option_string", &mpvSetOptionString},
+		{"mpv_command", &mpvCommand},
+		{"mpv_set_property_string", &mpvSetPropertyString},
+		{"mpv_get_property_string", &mpvGetPropertyString},
+		{"mpv_get_property", &mpvGetProperty},
+		{"mpv_observe_property", &mpvObserveProperty},
+		{"mpv_wait_event", &mpvWaitEvent},
+		{"mpv_wakeup", &mpvWakeup},
+		{"mpv_render_context_create", &mpvRenderContextCreate},
+		{"mpv_render_context_set_update_callback", &mpvRenderSetUpdateCallback},
+		{"mpv_render_context_update", &mpvRenderUpdate},
+		{"mpv_render_context_render", &mpvRenderRender},
+		{"mpv_render_context_free", &mpvRenderFree},
+		{"mpv_free_node_contents", &mpvFreeNodeContents},
+	}
+	symbols := make([]uintptr, len(functions))
+	for i, fn := range functions {
+		sym, err := lookupSymbol(lib, fn.name)
+		if err != nil {
+			return fmt.Errorf("symbol %s: %w", fn.name, err)
 		}
-	}()
-	purego.RegisterLibFunc(&apiVersion, lib, "mpv_client_api_version")
-	purego.RegisterLibFunc(&mpvErrorString, lib, "mpv_error_string")
-	purego.RegisterLibFunc(&mpvFree, lib, "mpv_free")
-	purego.RegisterLibFunc(&mpvCreate, lib, "mpv_create")
-	purego.RegisterLibFunc(&mpvInitialize, lib, "mpv_initialize")
-	purego.RegisterLibFunc(&mpvTerminateDestroy, lib, "mpv_terminate_destroy")
-	purego.RegisterLibFunc(&mpvSetOptionString, lib, "mpv_set_option_string")
-	purego.RegisterLibFunc(&mpvCommand, lib, "mpv_command")
-	purego.RegisterLibFunc(&mpvSetPropertyString, lib, "mpv_set_property_string")
-	purego.RegisterLibFunc(&mpvGetPropertyString, lib, "mpv_get_property_string")
-	purego.RegisterLibFunc(&mpvGetProperty, lib, "mpv_get_property")
-	purego.RegisterLibFunc(&mpvObserveProperty, lib, "mpv_observe_property")
-	purego.RegisterLibFunc(&mpvWaitEvent, lib, "mpv_wait_event")
-	purego.RegisterLibFunc(&mpvWakeup, lib, "mpv_wakeup")
-	purego.RegisterLibFunc(&mpvRenderContextCreate, lib, "mpv_render_context_create")
-	purego.RegisterLibFunc(&mpvRenderSetUpdateCallback, lib, "mpv_render_context_set_update_callback")
-	purego.RegisterLibFunc(&mpvRenderUpdate, lib, "mpv_render_context_update")
-	purego.RegisterLibFunc(&mpvRenderRender, lib, "mpv_render_context_render")
-	purego.RegisterLibFunc(&mpvRenderFree, lib, "mpv_render_context_free")
-	bindRaw(lib)
-	return apiVersion() >> 16, nil
+		symbolPath, err := libraryPath(sym)
+		if err != nil {
+			return fmt.Errorf("symbol %s: %w", fn.name, err)
+		}
+		if symbolPath != path {
+			return fmt.Errorf("symbol %s resolved in a different image %q", fn.name, symbolPath)
+		}
+		symbols[i] = sym
+	}
+	for i, fn := range functions {
+		purego.RegisterFunc(fn.target, symbols[i])
+	}
+	apiVersion = version
+	return nil
 }

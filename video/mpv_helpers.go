@@ -4,24 +4,28 @@
 package video
 
 import (
+	"fmt"
 	"log"
 
 	"github.com/Gumplefik/mediakit-go/internal/libmpv"
 )
 
-// checkError is MPVHelpers.checkError (MPVHelpers.swift:10-15).
-func checkError(status int32) {
+// checkError ports MPVHelpers.checkError (MPVHelpers.swift:10-15).
+// port: keep the upstream log and return the status as an error. The
+// initializer can then clean up before invoking the exit handler.
+func checkError(status int32) error {
 	if status < 0 {
-		log.Printf("MPVHelpers: error: %s", libmpv.ErrorString(int(status)))
-		// port: exit(1) goes through the exit handler.
-		exit(1)
+		message := libmpv.ErrorString(int(status))
+		log.Printf("MPVHelpers: error: %s", message)
+		return fmt.Errorf("mpv: %s (%d)", message, status)
 	}
+	return nil
 }
 
 // GetVideoOutParams is MPVHelpers.getVideoOutParams (MPVHelpers.swift:17-37).
 // It reads mpv's video-out-params property; the zero value when it is not
 // available.
-func GetVideoOutParams(handle libmpv.Handle) MPVVideoOutParams {
+func GetVideoOutParams(handle MPVHandle) MPVVideoOutParams {
 	var node libmpv.Node
 	defer libmpv.FreeNodeContents(&node)
 

@@ -3,17 +3,11 @@ package libmpv
 import (
 	"runtime"
 	"unsafe"
-
-	"github.com/ebitengine/purego"
 )
 
 var (
 	mpvFreeNodeContents func(n unsafe.Pointer)
 )
-
-func bindRaw(lib uintptr) {
-	purego.RegisterLibFunc(&mpvFreeNodeContents, lib, "mpv_free_node_contents")
-}
 
 // mpv_render_param_type values (render.h).
 const (

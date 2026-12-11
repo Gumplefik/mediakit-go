@@ -4,8 +4,11 @@
 package video
 
 import (
+	"errors"
+	"fmt"
 	"log"
 	"runtime"
+	"sync"
 	"unsafe"
 
 	"github.com/Gumplefik/mediakit-go/internal/libmpv"
@@ -17,10 +20,15 @@ const mpvRenderAPITypeSW = "sw"
 // TextureSW ports TextureSW (TextureSW.swift:15-154): mpv's software
 // renderer draws into a ring of three TextureSWContext pixel buffers.
 type TextureSW struct {
+	initialization  initialization
 	handle          libmpv.Handle
 	updateCallback  func()
 	renderContext   libmpv.RenderContext
 	textureContexts *SwappableObjectManager[*TextureSWContext]
+
+	// port: explicit Close can run before the queued initialization.
+	initMu sync.Mutex
+	closed bool
 
 	// port: DispatchQueue.main, which Swift reaches as a global.
 	main Dispatcher
@@ -33,8 +41,10 @@ var _ ResizableTexture = (*TextureSW)(nil)
 
 // NewTextureSW ports init(handle:updateCallback:) (TextureSW.swift:26-38).
 // The render context is created later, by initMPV on main.
+// Before calling Render, wait for successful initialization (for example,
+// with a dispatcher barrier called from outside its queue).
 func NewTextureSW(handle int64, updateCallback func(), main Dispatcher) *TextureSW {
-	t := &TextureSW{}
+	t := &TextureSW{initialization: newInitialization()}
 	// TextureSW.swift:21-24, the property initializer.
 	t.textureContexts = NewSwappableObjectManager[*TextureSWContext](
 		[]*TextureSWContext{},
@@ -47,16 +57,43 @@ func NewTextureSW(handle int64, updateCallback func(), main Dispatcher) *Texture
 
 	// super.init()
 
-	t.main.Async(func() {
-		t.initMPV()
-	})
+	t.main.Async(t.initialize)
 	return t
 }
 
+func (t *TextureSW) initialize() {
+	t.initMu.Lock()
+	if t.closed {
+		t.initMu.Unlock()
+		t.initialization.finish(errors.New("software texture closed before initialization"))
+		return
+	}
+	err := t.initMPV()
+	t.initMu.Unlock()
+
+	if err != nil {
+		// port: run the exit handler away from the dispatcher so a
+		// non-terminating handler cannot strand other textures.
+		notifyInitializationFailure(err, t.initialization.finish)
+		return
+	}
+	t.initialization.finish(nil)
+}
+
 // Close ports deinit (TextureSW.swift:40-43).
+// port: Close can cancel queued initialization even from the dispatcher.
+// As with Swift deinit, no Resize or Render call may still be in progress.
 func (t *TextureSW) Close() {
+	t.initMu.Lock()
+	defer t.initMu.Unlock()
+	if t.closed {
+		return
+	}
+	t.closed = true
 	t.disposePixelBuffer()
-	t.disposeMPV()
+	if t.renderContext != 0 {
+		t.disposeMPV()
+	}
 }
 
 // CopyPixelBuffer ports copyPixelBuffer() (TextureSW.swift:45-52). It returns
@@ -85,18 +122,19 @@ func (t *TextureSW) CopyPixelBuffer() uintptr {
 var textureSWCopyPixelBufferHeldHook func(t *TextureSW, c *TextureSWContext)
 
 // initMPV ports initMPV() (TextureSW.swift:54-77).
-func (t *TextureSW) initMPV() {
+func (t *TextureSW) initMPV() error {
 	api := []byte(mpvRenderAPITypeSW + "\x00")
 	params := []libmpv.RenderParam{
 		{Type: libmpv.RenderParamAPIType, Data: unsafe.Pointer(&api[0])},
 		{Type: libmpv.RenderParamInvalid, Data: nil},
 	}
 
-	checkError(
-		nat.mpv_render_context_create(&t.renderContext, t.handle, params),
-	)
+	status := nat.mpv_render_context_create(&t.renderContext, t.handle, params)
 	// port: keeps the string alive until mpv has read it.
 	runtime.KeepAlive(api)
+	if err := checkError(status); err != nil {
+		return fmt.Errorf("create software render context: %w", err)
+	}
 
 	// port: Unmanaged.passUnretained(self) becomes an id in textureCallbacks,
 	// stored before mpv can call the callback.
@@ -107,6 +145,7 @@ func (t *TextureSW) initMPV() {
 		updateCallbackTrampoline(),
 		t.callbackID,
 	)
+	return nil
 }
 
 // mpvUpdateCallback ports the body of the update callback closure

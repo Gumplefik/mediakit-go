@@ -13,7 +13,7 @@ import (
 var queryDecodersLock sync.Mutex
 
 // queryDecodersSet is _decoders (query_decoders.dart:68).
-var queryDecodersSet = map[string]struct{}{}
+var queryDecodersSet map[string]struct{}
 
 // queryDecodersHook is what NativeVideoController calls.
 //
@@ -26,7 +26,8 @@ var queryDecodersHook = queryDecoders
 //
 // https://mpv.io/manual/stable/#command-interface-decoder-list
 //
-// The returned set is the shared cache, as upstream.
+// port: each result is immutable after it is returned. An empty result is retried
+// with a fresh map on the next call.
 func queryDecoders(handle int64) map[string]struct{} {
 	queryDecodersLock.Lock()
 	defer queryDecodersLock.Unlock()
@@ -39,42 +40,42 @@ func queryDecoders(handle int64) map[string]struct{} {
 	// caller has loaded libmpv (it owns an mpv_handle).
 	mpv := libmpv.Handle(handle)
 
-	if len(queryDecodersSet) == 0 {
-		// port: calloc<mpv_node>() is a zeroed Node.
-		var data libmpv.Node
-		// The return value is ignored, as upstream.
-		mpv.GetPropertyNode("decoder-list", &data)
-		if libmpv.Format(data.Format) == libmpv.FormatNodeArray {
-			list := data.List()
-			for i := 0; i < int(list.Num); i++ {
-				decoder := list.At(i)
-				if libmpv.Format(decoder.Format) == libmpv.FormatNodeMap {
-					var name *string
-					m := decoder.List()
-					for j := 0; j < int(m.Num); j++ {
-						k := m.Key(j)
-						v := m.At(j)
-						if k == "codec" && libmpv.Format(v.Format) == libmpv.FormatString {
-							if name == nil {
-								s := v.String()
-								name = &s
-							}
-						}
-						if k == "driver" && libmpv.Format(v.Format) == libmpv.FormatString {
-							if name == nil {
-								s := v.String()
-								name = &s
-							}
+	decoders := make(map[string]struct{})
+	// port: calloc<mpv_node>() is a zeroed Node.
+	var data libmpv.Node
+	// The return value is ignored, as upstream.
+	mpv.GetPropertyNode("decoder-list", &data)
+	if libmpv.Format(data.Format) == libmpv.FormatNodeArray {
+		list := data.List()
+		for i := 0; i < int(list.Num); i++ {
+			decoder := list.At(i)
+			if libmpv.Format(decoder.Format) == libmpv.FormatNodeMap {
+				var name *string
+				m := decoder.List()
+				for j := 0; j < int(m.Num); j++ {
+					k := m.Key(j)
+					v := m.At(j)
+					if k == "codec" && libmpv.Format(v.Format) == libmpv.FormatString {
+						if name == nil {
+							s := v.String()
+							name = &s
 						}
 					}
-					if name != nil {
-						queryDecodersSet[*name] = struct{}{}
+					if k == "driver" && libmpv.Format(v.Format) == libmpv.FormatString {
+						if name == nil {
+							s := v.String()
+							name = &s
+						}
 					}
+				}
+				if name != nil {
+					decoders[*name] = struct{}{}
 				}
 			}
 		}
-		libmpv.FreeNodeContents(&data)
 	}
+	libmpv.FreeNodeContents(&data)
+	queryDecodersSet = decoders
 
 	return queryDecodersSet
 }

@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -45,18 +46,6 @@ func readGolden(t *testing.T, name string) []string {
 // refPattern matches a normalised ref other than kind#nil.
 var refPattern = regexp.MustCompile(`\b([a-z]+)#(\d+)`)
 
-// releasingCalls end the life of the refs they take: a later record with the
-// same value is a new object (its memory or GL name was reused).
-var releasingCalls = map[string]bool{
-	"CFRelease":               true,
-	"glDeleteTextures":        true,
-	"glDeleteRenderbuffers":   true,
-	"glDeleteFramebuffers":    true,
-	"mpv_render_context_free": true,
-	"CGLReleaseContext":       true,
-	"CGLReleasePixelFormat":   true,
-}
-
 // callName returns the function of a "role: fn(args)" record.
 func callName(record string) string {
 	_, rest, _ := strings.Cut(record, ": ")
@@ -65,24 +54,27 @@ func callName(record string) string {
 }
 
 // renumber numbers the refs of records afresh, per kind in order of first
-// use, as if the trace had started with them. A ref that a releasing call
-// took gets a new number when its value shows up again.
+// use. The current phases never create another object of the same kind after
+// releasing one, except for temporary dictionaries. Keeping other identities
+// exposes repeated releases. A second-resize phase must split destruction
+// from creation or record object births to distinguish reused GL names or
+// addresses from repeated releases.
 func renumber(records []string) []string {
 	last := map[string]int{}
 	canon := map[string]string{}
 	out := make([]string, len(records))
 	for i, r := range records {
-		releases := releasingCalls[callName(r)]
+		releases := callName(r) == "CFRelease"
 		var ended []string
 		out[i] = refPattern.ReplaceAllStringFunc(r, func(m string) string {
+			kind, _, _ := strings.Cut(m, "#")
 			c, ok := canon[m]
 			if !ok {
-				kind := m[:strings.IndexByte(m, '#')]
 				last[kind]++
 				c = fmt.Sprintf("%s#%d", kind, last[kind])
 				canon[m] = c
 			}
-			if releases {
+			if releases && kind == "dict" {
 				ended = append(ended, m)
 			}
 			return c
@@ -92,6 +84,22 @@ func renumber(records []string) []string {
 		}
 	}
 	return out
+}
+
+func TestRenumberPreservesRepeatedPixelBufferRelease(t *testing.T) {
+	records := []string{
+		"other: CFRelease(pb#8)",
+		"other: CFRelease(pb#8)",
+		"other: CFRelease(pb#9)",
+	}
+	want := []string{
+		"other: CFRelease(pb#1)",
+		"other: CFRelease(pb#1)",
+		"other: CFRelease(pb#2)",
+	}
+	if got := renumber(records); !slices.Equal(got, want) {
+		t.Fatalf("renumber = %q, want %q", got, want)
+	}
 }
 
 // unifiedDiff returns a unified diff (whole-phase context) from want to got.
@@ -241,6 +249,38 @@ func checkFrames(t *testing.T, phase, golden string, want, records []string) int
 	return frames
 }
 
+// checkFrameRotation checks raw trace identities before per-frame renumbering.
+func checkFrameRotation(t *testing.T, hw bool, records []string) {
+	t.Helper()
+	call := "CVPixelBufferLockBaseAddress"
+	if hw {
+		call = "glBindFramebuffer"
+	}
+	var buffers [3]string
+	n := 0
+	for _, record := range records {
+		if callName(record) != call {
+			continue
+		}
+		ref := refPattern.FindString(record)
+		if ref == "" {
+			continue // HW unbinds the FBO with name 0 after each frame.
+		}
+		if n < len(buffers) {
+			if slices.Contains(buffers[:n], ref) {
+				t.Fatalf("frame %d reused %s before cycling through three buffers", n+1, ref)
+			}
+			buffers[n] = ref
+		} else if want := buffers[n%len(buffers)]; ref != want {
+			t.Fatalf("frame %d rendered into %s, want %s", n+1, ref, want)
+		}
+		n++
+	}
+	if n < len(buffers) {
+		t.Fatalf("observed %d frame targets, want at least %d", n, len(buffers))
+	}
+}
+
 // TestConsistencyTrace checks the create, resize, frame and dispose phases of
 // both paths against their goldens. One _updateCallback job resizes and then
 // renders (VideoOutput.swift:160-175), so the resize phase is the resize
@@ -284,6 +324,7 @@ func TestConsistencyTrace(t *testing.T) {
 		if n := checkFrames(t, "dispose", frameName, frame, rest[:w]); n > 0 {
 			t.Logf("%d renders after the dispose marker", n)
 		}
+		checkFrameRotation(t, hw, slices.Concat(play[k:], rest[:w]))
 		checkPhase(t, "dispose", disposeName, dispose, rest[w:])
 	})
 }

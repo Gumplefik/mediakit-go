@@ -12,17 +12,17 @@
 # -> createPixelBuffer (TextureSWContext.swift:16-34):
 #
 # --- TextureSWContext 1 ---
-worker: CFDictionaryCreate(1)  # TextureSWContext.swift:17-20 # port-choice: `[kCVPixelBufferMetalCompatibilityKey: true] as CFDictionary` bridging is an explicit CFDictionaryCreate
+worker: CFDictionaryCreate(1, entry{kCVPixelBufferMetalCompatibilityKey,true})  # TextureSWContext.swift:17-20 # port-choice: `[kCVPixelBufferMetalCompatibilityKey: true] as CFDictionary` bridging is an explicit CFDictionaryCreate
 worker: CVPixelBufferCreate(alloc#nil, 64, 48, 0x42475241, dict#1)  # TextureSWContext.swift:23-30
 worker: CFRelease(dict#1)  # TextureSWContext.swift:17-30 # port-choice: ARC releases the bridged dictionary after its last use
 #
 # --- TextureSWContext 2 ---
-worker: CFDictionaryCreate(1)  # TextureSWContext.swift:17-20 # port-choice: `[kCVPixelBufferMetalCompatibilityKey: true] as CFDictionary` bridging is an explicit CFDictionaryCreate
+worker: CFDictionaryCreate(1, entry{kCVPixelBufferMetalCompatibilityKey,true})  # TextureSWContext.swift:17-20 # port-choice: `[kCVPixelBufferMetalCompatibilityKey: true] as CFDictionary` bridging is an explicit CFDictionaryCreate
 worker: CVPixelBufferCreate(alloc#nil, 64, 48, 0x42475241, dict#2)  # TextureSWContext.swift:23-30
 worker: CFRelease(dict#2)  # TextureSWContext.swift:17-30 # port-choice: ARC releases the bridged dictionary after its last use
 #
 # --- TextureSWContext 3 ---
-worker: CFDictionaryCreate(1)  # TextureSWContext.swift:17-20 # port-choice: `[kCVPixelBufferMetalCompatibilityKey: true] as CFDictionary` bridging is an explicit CFDictionaryCreate
+worker: CFDictionaryCreate(1, entry{kCVPixelBufferMetalCompatibilityKey,true})  # TextureSWContext.swift:17-20 # port-choice: `[kCVPixelBufferMetalCompatibilityKey: true] as CFDictionary` bridging is an explicit CFDictionaryCreate
 worker: CVPixelBufferCreate(alloc#nil, 64, 48, 0x42475241, dict#3)  # TextureSWContext.swift:23-30
 worker: CFRelease(dict#3)  # TextureSWContext.swift:17-30 # port-choice: ARC releases the bridged dictionary after its last use
 # textureContexts.reinit(objects:skipCheckArgs:) (TextureSW.swift:96-103) makes no native call.

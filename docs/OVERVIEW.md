@@ -77,23 +77,32 @@ listening-mcp 是一个桌面应用，视频播放走的是 mygo 的 `ui/video`�
 ### 5.1 两条渲染路径（macOS）
 
 - **硬件路径（`TextureHW`）。** 每个 VideoOutput 有自己的 CGL 上下文（OpenGL 3.2 Core）。帧缓冲用的是 32BGRA 的 CVPixelBuffer，背后是 IOSurface，从 CVOpenGLTextureCache 拿到 `GL_TEXTURE_RECTANGLE` 纹理，绑到 FBO。mpv 用 OpenGL 渲染接口画进 FBO，之后 `glFlush`。三块缓冲轮换。配合 `hwdec=videotoolbox` 时可以零拷贝解码。
-- **软件路径（`TextureSW`）。** mpv 的 `MPV_RENDER_API_TYPE_SW` 直接写进 CVPixelBuffer，同样三块缓冲轮换，解码用 `videotoolbox-copy`。
+- **软件路径（`TextureSW`）。** mpv 的 `MPV_RENDER_API_TYPE_SW` 直接写进 CVPixelBuffer，同样三块缓冲轮换。
 - **路径选择。** 由 `VideoOutputConfiguration.enableHardwareAcceleration` 决定，和 media_kit 一样。
+
+两条渲染路径的 `hwdec` 都默认设为 `auto`，也可以通过配置指定。测试矩阵中的 HEVC 和 VP9 文件在 SW 路径实测选用了 `videotoolbox-copy`。
 
 两条路径输出的都是 CVPixelBufferRef（+1 引用），可以直接交给 Metal 或 mygo。
 
 ### 5.2 典型调用流程
 
 ```go
-libmpv.Load()                                   // 加载 libmpv.2.dylib
-main := video.NewSerialQueue()                  // 主线程队列（宿主也可以自己实现 Dispatcher）
-mgr  := video.NewVideoOutputManager(registry, main, video.OnVideoOutputResize)
+// 使用创建宿主句柄时所用的同一份 libmpv。
+// 指定路径后只尝试这些路径，不回退到系统默认库。
+if err := video.LoadLibMPV(libmpvPath); err != nil {
+    return err
+}
+mgr := video.NewVideoOutputManager(registry, hostDispatcher, video.OnVideoOutputResize)
 
-// 在非主线程上：
-ctl, err := video.CreateNativeVideoController(handle, video.NewVideoControllerConfiguration(), mgr)
-// 设置 vo/hwdec/vid，创建 VideoOutput，阻塞到第一次 resize 回调
+// 在平台主队列外调用。hostHandle 是宿主持有的已初始化句柄地址。
+ctl, err := video.CreateNativeVideoController(
+    video.MPVHandle(hostHandle), video.NewVideoControllerConfiguration(), mgr,
+)
+if err != nil {
+    return err
+}
 
-// mpv 的 video-out-params 变化时：
+// mpv 的 video-params 变化时，在平台主队列外调用：
 ctl.OnVideoParams(dw, dh, rotate)
 
 // 有新帧时 registry.TextureFrameAvailable(id) 被调用，宿主再调用：
@@ -102,29 +111,31 @@ pb := texture.CopyPixelBuffer()                 // CVPixelBufferRef，用完 CFR
 ctl.Dispose()                                   // 纹理在后台关闭，之后才能 mpv_terminate_destroy
 ```
 
-宿主要实现的是 `TextureRegistry`（Register / Unregister / TextureFrameAvailable）和 `Dispatcher`（Async / Sync）。
+宿主实现 `TextureRegistry`（Register / Unregister / TextureFrameAvailable）以及将工作派发到平台主队列的 `Dispatcher`（Async / Sync）。`video.NewSerialQueue()` 提供独立的 OS 线程队列，可用于测试或无需 AppKit 主线程的宿主实现。
 
 ### 5.3 线程模型
 
 | 线程 | 做什么 |
 |---|---|
-| main（`Dispatcher`） | 注册和注销纹理；创建 SW 的 render context；每帧一次 `Sync` |
-| worker（每个 VideoOutput 一条，锁定 OS 线程） | 创建 HW 纹理和 GL 上下文；render；resize |
+| main（`Dispatcher`） | 注册和注销纹理、创建 SW 的 render context、同步通知新帧和尺寸变化 |
+| worker（每个 VideoOutput 一条，锁定 OS 线程） | 创建 HW 纹理和 GL 上下文、render、resize |
 | 宿主的消费线程 | 调用 `CopyPixelBuffer` 取当前帧 |
 
-缓冲在 resize 时被替换。消费线程可能还在读旧缓冲，所以每个缓冲上下文都有引用计数，等到最后一个使用者放手才释放，效果和 Swift 的 ARC 一样。
+缓冲在 resize 时被替换。每个缓冲上下文的引用计数让在途的取帧调用继续持有旧缓冲。HW 关闭时，等待在途的 `CopyPixelBuffer` 完成后才释放 CGL 上下文。
 
 ## 6. 与 media_kit 的偏离
 
-每处偏离都在代码里用 `// port:` 标注。完整列表见报告的"Deviations"一节，主要有：
+代码用 `// port:` 标注与上游的偏离。移植完成时的记录见报告的"Deviations"一节。本仓库的相关差异包括：
 - **Swift ARC → 显式引用计数**，`[weak self]` → `tryRetain`。
-- **`DispatchQueue.main` → `Dispatcher` 接口**；Worker 线程 → 锁定 OS 线程的 goroutine。
-- **Dart 的 `await` → 阻塞调用**；`ValueNotifier` → 访问函数加监听。
-- **`SetExitHandler`。** 默认仍然是 `os.Exit(1)`，和原版一样，但可以替换。
-- **为第二层公开的接口**，在 Swift 里本来就是公开的：
-  - `VideoOutput.SetSize`；
-  - `VideoOutput.Release`；
-  - `MPVVideoOutParams` 的字段；
+- **`DispatchQueue.main` → `Dispatcher` 接口。** Worker 用锁定 OS 线程的 goroutine 实现。
+- **Dart 的 `await` → 阻塞调用。** 宿主用 `ID()` 和 `Rect()` 读取最新值。需要接收尺寸变化时，在创建 manager 时传入 `ResizeFunc`，由它调用 `OnVideoOutputResize` 来更新控制器。
+- **`SetExitHandler`。** 默认调用 `os.Exit(1)`。初始化失败时，自定义处理器在独立 goroutine 运行，可以返回或调用 `runtime.Goexit` 以保留进程。随后 `CreateNativeVideoController` 返回错误，共享队列继续运行。
+- **初始化失败。** Go 会释放 HW 初始化期间已经创建的对象，再调用退出处理器。软件纹理沿用先排队初始化、再同步注册的顺序，初始化失败时跳过注册。直接使用 `NewTextureHW` 时，如果退出处理器保留进程，构造函数会记录原因并返回 `nil`。
+- **宿主已有的 mpv 句柄。** `LoadLibMPV` 和 `MPVHandle` 让独立 Go 模块能显式加载对应的库并传入自己的句柄。初始化等待由包内部处理。
+- **为第二层公开的接口。**
+  - `VideoOutput.SetSize`。
+  - `VideoOutput.Release`，用于显式放弃创建者的引用，对应 Swift ARC。
+  - `MPVVideoOutParams` 的字段。
   - `GetVideoOutParams`。
 
 ## 7. 已知问题，留给第二层
@@ -132,37 +143,37 @@ ctl.Dispose()                                   // 纹理在后台关闭，之�
 这些都是 media_kit 本身就有的问题，第一层故意保留：
 - **关闭顺序。** `Dispose` 之后纹理是异步关闭的，必须等它关完才能 `mpv_terminate_destroy`，否则 mpv 会 abort。media_kit 靠 Dart 那边固定等 5 秒来保证，第一层没有提供"等待关闭"的接口。
 - **退出处理。** mpv 或 CGL 调用失败时，默认直接 `exit(1)`。
-- **贴图缓存。** HW 路径的 CVOpenGLTextureCache 在 resize 时不 flush，每次 resize 多占一块 IOSurface，直到纹理关闭（6 次 resize 就是 6 块）。
+- **贴图缓存。** HW 路径的 CVOpenGLTextureCache 在 resize 时不 flush。实测每个尺寸只采样一块缓冲，六块已替换的样本在纹理关闭前都各有一份额外的 IOSurface 引用。
 - **同步。** 只用 `glFlush`，没有 fence。
 - **旋转。** SW 路径不支持旋转，带 90° 旋转的视频会竖着加黑边显示；HW 路径会旋转。
-- **主线程开销。** 每帧都要在 main 上 `Sync` 一次，而且在渲染线程上调用 `mpv_get_property`。
+- **主线程开销。** 每个渲染帧的通知在 main 上 `Sync` 一次。尺寸变化时会在渲染前再 `Sync` 一次通知尺寸。宽高未同时固定时，worker 调用 `mpv_get_property` 读取 `video-out-params`。
 - **阻塞调用。** `CreateNativeVideoController` 会阻塞到第一次 resize，不能在主线程上调用。在没有移植的平台上会一直阻塞。
 - **平台。** Windows 和 Linux 只有空实现，调用时只打一行日志。
 
 实测结论：
 - 两条路径画出来第 0 行都是画面顶部，不需要翻转。
-- HW 和 SW 的像素每个通道最多差 1，和 ffmpeg 参考帧相差在 ±24 以内。
+- 四个象限中心的 RGB 采样中，HW 和 SW 实测每个通道最多差 1，与 ffmpeg 参考帧相差在 ±24 以内。两条路径间的测试容差是 ±8。
 - 测试矩阵里的 7 种格式两条路径都能播。
 
 ## 8. 测试
 
 运行环境要求：
 - macOS 上要有 libmpv（`libmpv.2.dylib`）。我们用的是 MacPorts 的 0.42.0，在 `/opt/local/lib`。
-- 加载不到 libmpv 的测试会跳过。
+- libmpv 加载失败时，依赖它的部分测试会跳过。库或符号版本不兼容也可能导致跳过。
 
 ```bash
 go test ./...                              # 单元测试 + 集成测试（真实 libmpv 和 OpenGL）
 go test -tags mediakit_trace ./...         # 再加上一致性测试：调用序列对照 golden，像素对照 ffmpeg
-go test -race ./video                      # 并发竞争检测
-GOOS=windows go vet ./... && GOOS=linux go vet ./...
+go test -race ./video ./internal/libmpv    # 并发竞争检测
+GOOS=darwin go vet ./... && GOOS=windows go vet ./... && GOOS=linux go vet ./...
 ```
 
 覆盖内容：
 - **单元测试：** Worker、三缓冲轮换、SerialQueue、引用计数、配置解析、尺寸计算、退出处理。
 - **集成测试：** 用真实视频跑两条路径，检查像素颜色、方向、旋转、变形像素（anamorphic）、resize、关闭，以及 7 种格式的矩阵。
-- **一致性测试：** 记录 create、frame、resize、dispose 四个阶段的原生调用序列，HW 和 SW 各一份，共 8 份，和照 Swift 源码手写的 golden 逐行比对；另外还有一项与 ffmpeg 的像素比对。
+- **一致性测试。** HW 和 SW 各用四份 golden 检查 create、frame、resize、dispose 的原生调用序列。测试也核对连续帧的三缓冲轮换和关闭时的对象身份，并在四个象限中心与 ffmpeg 参考帧比较 RGB。
 
-最近一次结果（2026-12-11，commit `752edbc`）：三个平台的 vet 都通过；三组测试都通过，共 124 项，没有跳过。
+2026-12-11 在基于 `f56c073` 的审核修复工作区验证。普通、trace 和 race 三组分别通过 133、149 和 126 项（含子测试），均无跳过。Darwin、Windows、Linux 的 vet 均通过。
 
 ## 9. 还没做的
 

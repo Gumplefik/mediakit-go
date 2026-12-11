@@ -4,6 +4,7 @@
 package video
 
 import (
+	"fmt"
 	"github.com/Gumplefik/mediakit-go/internal/trace"
 	"log"
 	"runtime"
@@ -32,6 +33,10 @@ type TextureHW struct {
 	renderContext   libmpv.RenderContext
 	textureContexts *SwappableObjectManager[*TextureGLContext]
 
+	// port: Close must wait for consumers to release their TextureGLContext
+	// references before destroying the parent CGL context.
+	copyMu sync.RWMutex
+
 	// port: DispatchQueue.main, which Swift reaches as a global.
 	main Dispatcher
 	// port: the update callback context; see textureCallbacks.
@@ -42,8 +47,21 @@ type TextureHW struct {
 var _ ResizableTexture = (*TextureHW)(nil)
 
 // NewTextureHW ports init(handle:updateCallback:) (TextureHW.swift:18-36).
-// It runs on the calling thread, which upstream is always the worker.
+// Run it on an OS-thread-locked goroutine, as VideoOutput does on its worker.
+//
+// port: if initialization fails, the cause is logged and the exit handler
+// is called. If it keeps the process alive, NewTextureHW returns nil.
+// Use CreateNativeVideoController to receive the initialization error.
 func NewTextureHW(handle int64, updateCallback func(), main Dispatcher) *TextureHW {
+	t, err := newTextureHW(handle, updateCallback, main)
+	if err != nil {
+		waitForExitHandler(err)
+	}
+	return t
+}
+
+// port: clean up partial CGL initialization before notifying the exit handler.
+func newTextureHW(handle int64, updateCallback func(), main Dispatcher) (*TextureHW, error) {
 	t := &TextureHW{}
 	// TextureHW.swift:18-21, the property initializer.
 	t.textureContexts = NewSwappableObjectManager[*TextureGLContext](
@@ -54,61 +72,97 @@ func NewTextureHW(handle int64, updateCallback func(), main Dispatcher) *Texture
 
 	t.handle = libmpv.Handle(handle)
 	t.updateCallback = updateCallback
-	t.pixelFormat = createPixelFormat()
-	t.context = createContext(t.pixelFormat)
-	t.textureCache = createTextureCache(t.context, t.pixelFormat)
+	if err := t.initGL(); err != nil {
+		t.disposeGL()
+		return nil, err
+	}
+	if err := t.initMPV(); err != nil {
+		t.disposeGL()
+		return nil, err
+	}
+	return t, nil
+}
 
-	// super.init()
-
-	t.initMPV()
-	return t
+func (t *TextureHW) initGL() error {
+	var err error
+	if t.pixelFormat, err = createPixelFormat(); err != nil {
+		return err
+	}
+	if t.context, err = createContext(t.pixelFormat); err != nil {
+		return err
+	}
+	t.textureCache, err = createTextureCache(t.context, t.pixelFormat)
+	return err
 }
 
 // Close ports deinit (TextureHW.swift:38-49), followed by the release ARC
-// does after it.
+// does after it. It must run on an OS-thread-locked goroutine after
+// all Resize and Render calls have finished.
 func (t *TextureHW) Close() {
+	t.copyMu.Lock()
+	defer t.copyMu.Unlock()
+
 	t.disposePixelBuffer()
 	t.disposeMPV()
-	deleteTextureCache(t.textureCache)
-	deletePixelFormat(t.pixelFormat)
+	t.disposeGL()
+}
 
+// disposeGL also handles a failed initialization, when only some objects exist.
+func (t *TextureHW) disposeGL() {
+	if t.textureCache != 0 {
+		deleteTextureCache(t.textureCache)
+	}
+	if t.pixelFormat != 0 {
+		deletePixelFormat(t.pixelFormat)
+	}
 	// Deleting the context may cause potential RAM or VRAM memory leaks, as it
 	// is used in the `deinit` method of the `TextureGLContext`.
 	// Potential fix: use a counter, and delete it only when the counter reaches
 	// zero
-	deleteContext(t.context)
+	//
+	// port: copyMu makes Close wait until in-flight CopyPixelBuffer calls
+	// have released their TextureGLContext before this point.
+	if t.context != 0 {
+		deleteContext(t.context)
+	}
 
 	// port: ARC releases the stored CVOpenGLTextureCache after deinit.
-	nat.CFRelease(t.textureCache, "cache")
+	if t.textureCache != 0 {
+		nat.CFRelease(t.textureCache, "cache")
+	}
 }
 
 // CopyPixelBuffer ports copyPixelBuffer() (TextureHW.swift:51-58). It returns
 // a +1 retained CVPixelBufferRef, or 0.
 func (t *TextureHW) CopyPixelBuffer() uintptr {
+	t.copyMu.RLock()
+	defer t.copyMu.RUnlock()
+
 	// port: ARC; the local is a strong reference from the locked getter
 	// until the function returns, so a concurrent resize cannot deinit it.
 	textureContext, ok := t.textureContexts.currentRetaining(func(c *TextureGLContext) {
 		c.retain()
-		if copyPixelBufferHeldHook != nil {
-			copyPixelBufferHeldHook(t, c)
-		}
 	})
 	if !ok {
 		return 0
 	}
 	defer textureContext.release()
 
+	if copyPixelBufferHeldHook != nil {
+		copyPixelBufferHeldHook(t, textureContext)
+	}
+
 	// port: Unmanaged.passRetained.
 	return nat.CFRetain(textureContext.pixelBuffer, "pb")
 }
 
 // copyPixelBufferHeldHook, if set by a test, runs in CopyPixelBuffer right
-// after the context is retained, with the manager lock still held. It is nil
+// after the context is retained and the manager lock released. It is nil
 // otherwise and has no upstream counterpart.
 var copyPixelBufferHeldHook func(t *TextureHW, c *TextureGLContext)
 
 // initMPV ports initMPV() (TextureHW.swift:60-106).
-func (t *TextureHW) initMPV() {
+func (t *TextureHW) initMPV() error {
 	nat.CGLSetCurrentContext(t.context)
 	defer func() {
 		glCheckError("initMPV")
@@ -130,13 +184,14 @@ func (t *TextureHW) initMPV() {
 		{},
 	}
 
-	checkError(
-		nat.mpv_render_context_create(&t.renderContext, t.handle, params),
-	)
+	status := nat.mpv_render_context_create(&t.renderContext, t.handle, params)
 	// port: Swift lets these pointers escape their with... closures; Go
 	// keeps the values alive until mpv has read them.
 	runtime.KeepAlive(api)
 	runtime.KeepAlive(&procAddress)
+	if err := checkError(status); err != nil {
+		return fmt.Errorf("create OpenGL render context: %w", err)
+	}
 
 	// port: Unmanaged.passUnretained(self) becomes an id in
 	// textureCallbacks.
@@ -147,6 +202,7 @@ func (t *TextureHW) initMPV() {
 		updateCallbackTrampoline(),
 		t.callbackID,
 	)
+	return nil
 }
 
 // disposeMPV ports disposeMPV() (TextureHW.swift:108-117).
@@ -164,6 +220,7 @@ func (t *TextureHW) disposeMPV() {
 }
 
 // Resize ports resize(_:) (TextureHW.swift:119-126).
+// Run it on an OS-thread-locked goroutine, serialized with Render.
 func (t *TextureHW) Resize(size Size) {
 	if size.Width == 0 || size.Height == 0 {
 		return
@@ -211,6 +268,7 @@ func (t *TextureHW) disposePixelBuffer() {
 }
 
 // Render ports render(_:) (TextureHW.swift:157-191).
+// Run it on an OS-thread-locked goroutine, serialized with Resize.
 func (t *TextureHW) Render(size Size) {
 	// port: ARC; the manager's reference moves to this local and back to the
 	// manager with pushAsReady, so no retain or release is needed: nothing

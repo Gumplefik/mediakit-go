@@ -295,6 +295,22 @@ func TestIntegrationMatrix(t *testing.T) {
 	if err != nil || len(files) == 0 {
 		t.Fatalf("no matrix files: %v", err)
 	}
+	for _, name := range []string{
+		"avi_mjpeg_pcm.avi",
+		"mkv_h264_aac.mkv",
+		"mkv_hevc_aac.mkv",
+		"mp4_vp9_opus.mp4",
+		"ts_hevc_aac.ts",
+		"webm_av1_opus.webm",
+		"webm_vp9_opus.webm",
+	} {
+		if !slices.Contains(files, testdataPath("matrix", name)) {
+			t.Errorf("missing matrix fixture %s", name)
+		}
+	}
+	if t.Failed() {
+		return
+	}
 	forEachPath(t, func(t *testing.T, hw bool) {
 		for _, file := range files {
 			t.Run(filepath.Base(file), func(t *testing.T) {

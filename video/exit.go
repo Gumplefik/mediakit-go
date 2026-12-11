@@ -1,6 +1,7 @@
 package video
 
 import (
+	"fmt"
 	"os"
 	"sync"
 )
@@ -13,13 +14,10 @@ var (
 // SetExitHandler replaces what upstream's exit(code) does. A nil handler
 // restores os.Exit.
 //
-// Upstream calls exit(1) when an mpv or CGL call fails (MPVHelpers.checkError,
-// OpenGLHelpers): on the VideoOutput's worker (TextureHW and TextureSW
-// creation, render context creation) and on main (TextureSW.initMPV, which
-// runs there). The handler must not return normally: the caller carries on
-// as if exit had not been called, and its state is then undefined. A handler
-// that must not end the process can end the calling goroutine with
-// runtime.Goexit instead.
+// port: on initialization failure the handler runs on a separate goroutine. It may
+// return or call runtime.Goexit to keep the process running. The initialization
+// error is delivered after the handler finishes. A handler panic is reported
+// with that error.
 func SetExitHandler(f func(code int)) {
 	exitMu.Lock()
 	exitHandler = f
@@ -34,4 +32,44 @@ func exit(code int) {
 		f = os.Exit
 	}
 	f(code)
+}
+
+// initialization records a result for any number of waiters.
+type initialization struct {
+	done chan struct{}
+	err  error
+}
+
+func newInitialization() initialization {
+	return initialization{done: make(chan struct{})}
+}
+
+func (i *initialization) finish(err error) {
+	i.err = err
+	close(i.done)
+}
+
+func (i *initialization) wait() error {
+	<-i.done
+	return i.err
+}
+
+// notifyInitializationFailure keeps custom exit handlers off render and
+// dispatcher goroutines. A Goexit still runs the deferred completion.
+func notifyInitializationFailure(err error, complete func(error)) {
+	go func() {
+		defer func() {
+			if failure := recover(); failure != nil {
+				err = fmt.Errorf("%w (exit handler panicked: %v)", err, failure)
+			}
+			complete(err)
+		}()
+		exit(1)
+	}()
+}
+
+func waitForExitHandler(err error) error {
+	result := make(chan error, 1)
+	notifyInitializationFailure(err, func(err error) { result <- err })
+	return <-result
 }

@@ -3,6 +3,7 @@ package video
 import (
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -39,13 +40,19 @@ func ptrString(v *int64) string {
 // fakeManager is a videoOutputManager that records its calls. Its Create
 // answers with the first resize (id 42, 0x0) on main, as VideoOutput does.
 type fakeManager struct {
-	main *SerialQueue
-	log  *callLog
+	main     *SerialQueue
+	dispatch Dispatcher
+	log      *callLog
 	// offMain lists the calls that did not run on main.
 	offMain []string
 }
 
-func (m *fakeManager) dispatcher() Dispatcher { return m.main }
+func (m *fakeManager) dispatcher() Dispatcher {
+	if m.dispatch != nil {
+		return m.dispatch
+	}
+	return m.main
+}
 
 func (m *fakeManager) checkMain(what string) {
 	if goroutineID() != m.main.gid.Load() {
@@ -53,10 +60,11 @@ func (m *fakeManager) checkMain(what string) {
 	}
 }
 
-func (m *fakeManager) Create(handle int64, cfg VideoOutputConfiguration) {
+func (m *fakeManager) start(handle int64, cfg VideoOutputConfiguration) func() error {
 	m.checkMain("Create")
 	m.log.add("Create(%d, %s, %s, %v)", handle, ptrString(cfg.Width), ptrString(cfg.Height), cfg.EnableHardwareAcceleration)
 	m.main.Async(func() { OnVideoOutputResize(handle, 42, 0, 0) })
+	return nil
 }
 
 func (m *fakeManager) SetSize(handle int64, width, height *int64) {
@@ -291,6 +299,73 @@ func TestNativeVideoControllerSetSizeNull(t *testing.T) {
 	log.take()
 	ctrl.SetSize(nil, nil)
 	equalCalls(t, log.take(), "SetSize(1006, nil, nil)")
+}
+
+func TestNativeVideoControllerKeepsInitialSizeByValue(t *testing.T) {
+	log, m := fakeNative(t, "h264")
+	width, height := 640, 480
+	cfg := NewVideoControllerConfiguration()
+	cfg.Width, cfg.Height = &width, &height
+	ctrl, err := createNativeVideoController(1007, cfg, m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ctrl.Dispose()
+	log.take()
+
+	width = 320
+	ctrl.SetSize(&width, &height)
+
+	equalCalls(t, log.take(), "SetSize(1007, 320, 480)")
+}
+
+type pausedSync struct {
+	Dispatcher
+	armed   atomic.Bool
+	entered chan struct{}
+	resume  chan struct{}
+}
+
+func (d *pausedSync) Sync(f func()) {
+	if d.armed.CompareAndSwap(true, false) {
+		close(d.entered)
+		<-d.resume
+	}
+	d.Dispatcher.Sync(f)
+}
+
+func TestResetSizeUsesVideoParamsAtDispatch(t *testing.T) {
+	log, m := fakeNative(t, "h264")
+	dispatch := &pausedSync{
+		Dispatcher: m.main,
+		entered:    make(chan struct{}),
+		resume:     make(chan struct{}),
+	}
+	m.dispatch = dispatch
+	width, height := 800, 600
+	cfg := NewVideoControllerConfiguration()
+	cfg.Width, cfg.Height = &width, &height
+	ctrl, err := createNativeVideoController(1008, cfg, m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ctrl.Dispose()
+	ctrl.OnVideoParams(320, 240, 0)
+	log.take()
+
+	dispatch.armed.Store(true)
+	reset := make(chan struct{})
+	go func() {
+		ctrl.SetSize(nil, nil)
+		close(reset)
+	}()
+	<-dispatch.entered
+	ctrl.OnVideoParams(640, 480, 0)
+	close(dispatch.resume)
+	<-reset
+	ctrl.OnVideoParams(640, 480, 0)
+
+	equalCalls(t, log.take(), "SetSize(1008, 640, 480)", "SetSize(1008, 640, 480)")
 }
 
 // A resize for an unknown handle is ignored.

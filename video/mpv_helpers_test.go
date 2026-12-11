@@ -1,14 +1,14 @@
 package video
 
 import (
+	"bytes"
+	"log"
 	"runtime"
 	"strings"
 	"testing"
 	"unsafe"
 
-	"bytes"
 	"github.com/Gumplefik/mediakit-go/internal/libmpv"
-	"log"
 )
 
 type testEntry struct {
@@ -77,26 +77,24 @@ func TestMPVVideoOutParamsIgnoresNonInt64(t *testing.T) {
 }
 
 func TestCheckError(t *testing.T) {
-	var buf bytes.Buffer
-	old := log.Writer()
-	log.SetOutput(&buf)
-	defer log.SetOutput(old)
-	var codes []int
-	SetExitHandler(func(c int) { codes = append(codes, c) })
-	defer SetExitHandler(nil)
+	var output bytes.Buffer
+	previous := log.Writer()
+	log.SetOutput(&output)
+	defer log.SetOutput(previous)
 
-	checkError(0)
-	checkError(5)
-	if len(codes) != 0 || buf.Len() != 0 {
-		t.Fatalf("non-negative status acted: codes=%v log=%q", codes, buf.String())
+	for _, status := range []int32{0, 5} {
+		if err := checkError(status); err != nil {
+			t.Errorf("checkError(%d) = %v, want nil", status, err)
+		}
 	}
-
-	checkError(-1)
-	if len(codes) != 1 || codes[0] != 1 {
-		t.Fatalf("codes = %v", codes)
+	if output.Len() != 0 {
+		t.Errorf("successful statuses logged %q", output.String())
 	}
-	if !strings.Contains(buf.String(), "MPVHelpers: error: ") {
-		t.Fatalf("log = %q", buf.String())
+	if err := checkError(-1); err == nil || !strings.Contains(err.Error(), "(-1)") {
+		t.Fatalf("checkError(-1) = %v, want an error with the native status", err)
+	}
+	if !strings.Contains(output.String(), "MPVHelpers: error: "+libmpv.ErrorString(-1)) {
+		t.Errorf("missing upstream error log in %q", output.String())
 	}
 }
 

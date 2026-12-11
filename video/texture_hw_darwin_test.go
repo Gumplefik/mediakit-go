@@ -173,7 +173,9 @@ func TestTextureHWCopyPixelBufferDuringResize(t *testing.T) {
 		})
 	}
 	close(stop)
-	t.Logf("%d pixel buffers copied during 200 resizes", <-copied)
+	if n := <-copied; n == 0 {
+		t.Error("no pixel buffers copied during 200 resizes")
+	}
 
 	onWorker(w, func() { tex.Close() })
 	h.TerminateDestroy()
@@ -204,7 +206,7 @@ func TestTextureHWResizeKeepsRetainedContext(t *testing.T) {
 		t.Fatal("no current context after render")
 	}
 
-	// CopyPixelBuffer takes its reference with the manager lock held.
+	// CopyPixelBuffer keeps its reference after releasing the manager lock.
 	held := 0
 	t.Cleanup(func() { copyPixelBufferHeldHook = nil })
 	copyPixelBufferHeldHook = func(_ *TextureHW, hc *TextureGLContext) {
@@ -214,10 +216,6 @@ func TestTextureHWResizeKeepsRetainedContext(t *testing.T) {
 		}
 		if n := hc.count.Load(); n != 2 {
 			t.Errorf("context count inside CopyPixelBuffer = %d, want 2", n)
-		}
-		if tex.textureContexts.mu.TryLock() {
-			tex.textureContexts.mu.Unlock()
-			t.Error("CopyPixelBuffer retained the context without the manager lock held")
 		}
 	}
 	cf.Release(tex.CopyPixelBuffer())
@@ -245,4 +243,57 @@ func TestTextureHWResizeKeepsRetainedContext(t *testing.T) {
 
 	onWorker(w, func() { tex.Close() })
 	h.TerminateDestroy()
+}
+
+func TestTextureHWCloseWaitsForCopyPixelBuffer(t *testing.T) {
+	h := hwTestHandle(t)
+	defer h.TerminateDestroy()
+	main := NewSerialQueue()
+	defer main.Close()
+	w := NewWorker()
+	defer func() {
+		w.Cancel()
+		w.Wait()
+	}()
+
+	var tex *TextureHW
+	onWorker(w, func() {
+		tex = NewTextureHW(int64(h), func() {}, main)
+		size := Size{Width: 64, Height: 48}
+		tex.Resize(size)
+		tex.Render(size)
+	})
+
+	held := make(chan struct{})
+	resume := make(chan struct{})
+	copyPixelBufferHeldHook = func(*TextureHW, *TextureGLContext) {
+		close(held)
+		<-resume
+	}
+	defer func() { copyPixelBufferHeldHook = nil }()
+	copied := make(chan uintptr, 1)
+	go func() { copied <- tex.CopyPixelBuffer() }()
+	<-held
+
+	closing := make(chan struct{})
+	closed := make(chan struct{})
+	w.Enqueue(func() {
+		close(closing)
+		tex.Close()
+		close(closed)
+	})
+	<-closing
+	select {
+	case <-closed:
+		t.Error("Close returned while CopyPixelBuffer still held the context")
+	case <-time.After(150 * time.Millisecond):
+	}
+	close(resume)
+	pb := <-copied
+	if pb == 0 {
+		t.Error("in-flight CopyPixelBuffer did not return its buffer")
+	} else {
+		cf.Release(pb)
+	}
+	<-closed
 }

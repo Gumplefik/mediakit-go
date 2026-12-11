@@ -4,6 +4,7 @@
 package video
 
 import (
+	"fmt"
 	"log"
 
 	"github.com/Gumplefik/mediakit-go/internal/cf"
@@ -39,48 +40,52 @@ func pixelFormatAttributes() []int32 {
 
 // createPixelFormat ports OpenGLHelpers.createPixelFormat
 // (OpenGLHelpers.swift:6-26).
-func createPixelFormat() uintptr {
+// port: return a missing format as an initialization error instead of trapping.
+func createPixelFormat() (uintptr, error) {
 	attributes := pixelFormatAttributes()
 
 	var npix int32
 	var pixelFormat uintptr
-	// The return code is ignored, as upstream.
-	nat.CGLChoosePixelFormat(attributes, &pixelFormat, &npix)
+	// As upstream, a non-nil format is sufficient. The status diagnoses nil.
+	status := nat.CGLChoosePixelFormat(attributes, &pixelFormat, &npix)
 
-	// port: `return pixelFormat!` crashes on nil.
 	if pixelFormat == 0 {
-		panic(forceUnwrapPanic)
+		err := fmt.Errorf("CGLChoosePixelFormat returned no format (%d)", status)
+		log.Print(err)
+		return 0, err
 	}
-	return pixelFormat
+	return pixelFormat, nil
 }
 
 // createContext ports OpenGLHelpers.createContext
 // (OpenGLHelpers.swift:28-40).
-func createContext(pixelFormat uintptr) uintptr {
+// port: keep the CGL error log and let the constructor clean up before it
+// invokes the exit handler. Report an unexpected nil context the same way.
+func createContext(pixelFormat uintptr) (uintptr, error) {
 	var context uintptr
 	err := nat.CGLCreateContext(pixelFormat, 0, &context)
 	if err != 0 /* kCGLNoError */ {
-		errS := nat.CGLErrorString(err)
-		// port: NSLog(errS) uses errS as the format; vet rejects a
-		// non-constant format, so it is passed as the argument of "%s".
-		log.Printf("%s", errS)
-		// port: exit(1) goes through the exit handler.
-		exit(1)
+		message := nat.CGLErrorString(err)
+		log.Print(message)
+		return context, fmt.Errorf("CGLCreateContext: %s (%d)", message, err)
 	}
 
-	// port: `return context!` crashes on nil.
 	if context == 0 {
-		panic(forceUnwrapPanic)
+		err := fmt.Errorf("CGLCreateContext returned no context")
+		log.Print(err)
+		return 0, err
 	}
-	return context
+	return context, nil
 }
 
 // createTextureCache ports OpenGLHelpers.createTextureCache
 // (OpenGLHelpers.swift:42-59).
-func createTextureCache(context, pixelFormat uintptr) uintptr {
+// port: return a missing cache as an error so the CGL context and pixel
+// format can be released before invoking the exit handler.
+func createTextureCache(context, pixelFormat uintptr) (uintptr, error) {
 	var textureCache uintptr
 
-	nat.CVOpenGLTextureCacheCreate(
+	status := nat.CVOpenGLTextureCacheCreate(
 		cf.AllocatorDefault(),
 		0,
 		context,
@@ -89,13 +94,14 @@ func createTextureCache(context, pixelFormat uintptr) uintptr {
 		&textureCache,
 	)
 	// port: assert(cvret == kCVReturnSuccess, "CVOpenGLTextureCacheCreate")
-	// is compiled out in release builds; nothing is checked.
+	// is compiled out in release builds. As upstream, require a non-nil cache.
 
-	// port: `return textureCache!` crashes on nil.
 	if textureCache == 0 {
-		panic(forceUnwrapPanic)
+		err := fmt.Errorf("CVOpenGLTextureCacheCreate returned no cache (%d)", status)
+		log.Print(err)
+		return 0, err
 	}
-	return textureCache
+	return textureCache, nil
 }
 
 // createPixelBuffer ports OpenGLHelpers.createPixelBuffer

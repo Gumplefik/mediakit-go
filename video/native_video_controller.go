@@ -20,7 +20,7 @@ import (
 // implementation, tests use a fake.
 type videoOutputManager interface {
 	dispatcher() Dispatcher
-	Create(handle int64, cfg VideoOutputConfiguration)
+	start(handle int64, cfg VideoOutputConfiguration) func() error
 	SetSize(handle int64, width, height *int64)
 	Dispose(handle int64)
 }
@@ -56,12 +56,11 @@ type NativeVideoController struct {
 	configuration VideoControllerConfiguration
 	manager       videoOutputManager
 
-	// lock is the Lock used to synchronize the videoParams listener
-	// (real.dart:50-51).
-	lock sync.Mutex
+	// port: concurrent Go callers share the creation result for this handle.
+	creation initialization
 
-	// port: Dart's isolate is single-threaded; mu guards the fields below
-	// against Go's data races and adds no ordering of its own.
+	// port: the dispatcher orders size changes like Dart's isolate. mu
+	// also protects fields read by goroutines outside the dispatcher.
 	mu sync.Mutex
 	// width and height are the fixed size of the video output
 	// (real.dart:38-42).
@@ -97,6 +96,7 @@ func newNativeVideoController(handle libmpv.Handle, configuration VideoControlle
 		handle:                      handle,
 		configuration:               configuration,
 		manager:                     manager,
+		creation:                    newInitialization(),
 		width:                       configuration.Width,
 		height:                      configuration.Height,
 		idListeners:                 map[int]func(){},
@@ -127,10 +127,13 @@ func (c *NativeVideoController) setProperties(properties [][2]string) {
 //
 // It blocks until the first OnVideoOutputResize for h sets the id, as Dart
 // awaits a completer: it must not be called on m's main Dispatcher, which
-// delivers that resize. On platforms whose VideoOutputManager is not ported
-// yet no resize ever comes, and it blocks forever. An error is Dart's
-// UnsupportedError.
-func CreateNativeVideoController(h libmpv.Handle, cfg VideoControllerConfiguration, m *VideoOutputManager) (*NativeVideoController, error) {
+// delivers that resize. If a custom exit handler keeps the process alive,
+// initialization failures are returned as errors. The vo, hwdec and vid
+// properties already set on h are left as they are (upstream exits the
+// process instead); the caller restores them if it keeps using the player.
+// On platforms whose
+// VideoOutputManager is not ported yet no resize ever comes.
+func CreateNativeVideoController(h MPVHandle, cfg VideoControllerConfiguration, m *VideoOutputManager) (*NativeVideoController, error) {
 	return createNativeVideoController(h, cfg, m)
 }
 
@@ -147,6 +150,8 @@ func createNativeVideoController(h libmpv.Handle, configuration VideoControllerC
 		Vo:    &vo,
 		Hwdec: &hwdec,
 	})
+	configuration.Width = copyDimension(configuration.Width)
+	configuration.Height = copyDimension(configuration.Height)
 
 	// Retrieve the native handle of the Player.
 	handle := int64(h)
@@ -155,7 +160,7 @@ func createNativeVideoController(h libmpv.Handle, configuration VideoControllerC
 	existing, ok := nativeVideoControllers[handle]
 	nativeVideoControllersMu.Unlock()
 	if ok {
-		return existing, nil
+		return existing.waitForCreation()
 	}
 
 	// In case no video-decoders are found, this means media_kit_libs_***_audio is being used.
@@ -183,6 +188,10 @@ func createNativeVideoController(h libmpv.Handle, configuration VideoControllerC
 
 	// Store the NativeVideoController in the nativeVideoControllers.
 	nativeVideoControllersMu.Lock()
+	if existing := nativeVideoControllers[handle]; existing != nil {
+		nativeVideoControllersMu.Unlock()
+		return existing.waitForCreation()
+	}
 	nativeVideoControllers[handle] = controller
 	nativeVideoControllersMu.Unlock()
 
@@ -221,8 +230,9 @@ func createNativeVideoController(h libmpv.Handle, configuration VideoControllerC
 	// channel: width/height.toString() ("null" for null), parsed by
 	// VideoOutputConfiguration.fromDict; the handle string's Int64(str)! is
 	// the handle itself.
+	var waitForInitialization func() error
 	m.dispatcher().Sync(func() {
-		m.Create(
+		waitForInitialization = m.start(
 			handle,
 			ParseVideoOutputConfiguration(map[string]any{
 				"width":                      dartIntToString(configuration.Width),
@@ -232,11 +242,29 @@ func createNativeVideoController(h libmpv.Handle, configuration VideoControllerC
 		)
 	})
 
+	if waitForInitialization != nil {
+		if err := waitForInitialization(); err != nil {
+			controller.removeIDListener(listenerID)
+			nativeVideoControllersMu.Lock()
+			delete(nativeVideoControllers, handle)
+			nativeVideoControllersMu.Unlock()
+			controller.creation.finish(err)
+			return nil, err
+		}
+	}
 	<-completer
 	controller.removeIDListener(listenerID)
 
 	// Return the VideoController.
+	controller.creation.finish(nil)
 	return controller, nil
+}
+
+func (c *NativeVideoController) waitForCreation() (*NativeVideoController, error) {
+	if err := c.creation.wait(); err != nil {
+		return nil, err
+	}
+	return c, nil
 }
 
 // OnVideoParams ports the player.stream.videoParams listener
@@ -245,22 +273,12 @@ func createNativeVideoController(h libmpv.Handle, configuration VideoControllerC
 // port: dw/dh of 0 stand for 0 and null alike; rotate cannot be null here
 // (Dart takes the swapped branch for a null rotate).
 //
-// OnVideoParams blocks on the main Dispatcher while it holds the
-// controller's listener lock. It must not be called from main, nor from code
-// that main waits on.
+// OnVideoParams blocks on the main Dispatcher. It must not be called from
+// main, nor from code that main waits on.
 func (c *NativeVideoController) OnVideoParams(dw, dh, rotate int64) {
-	// port: a cancelled subscription delivers no more events.
-	if c.videoParamsSubscriptionCancelled.Load() {
-		return
-	}
-	c.lock.Lock()
-	defer c.lock.Unlock()
-
 	if dw == 0 || dh == 0 {
 		return
 	}
-
-	handle := int64(c.handle)
 
 	var width, height int
 	if rotate == 0 || rotate == 180 {
@@ -272,18 +290,23 @@ func (c *NativeVideoController) OnVideoParams(dw, dh, rotate int64) {
 		height = int(dw)
 	}
 
-	c.mu.Lock()
-	if c.videoParamsWidth != nil && *c.videoParamsWidth == width &&
-		c.videoParamsHeight != nil && *c.videoParamsHeight == height {
+	c.manager.dispatcher().Sync(func() {
+		// port: a cancelled subscription delivers no more events.
+		if c.videoParamsSubscriptionCancelled.Load() {
+			return
+		}
+		c.mu.Lock()
+		if c.videoParamsWidth != nil && *c.videoParamsWidth == width &&
+			c.videoParamsHeight != nil && *c.videoParamsHeight == height {
+			c.mu.Unlock()
+			return
+		}
+
+		c.videoParamsWidth = &width
+		c.videoParamsHeight = &height
 		c.mu.Unlock()
-		return
-	}
-
-	c.videoParamsWidth = &width
-	c.videoParamsHeight = &height
-	c.mu.Unlock()
-
-	c.invokeSetSize(handle, strconv.Itoa(width), strconv.Itoa(height))
+		c.setSizeOnDispatcher(strconv.Itoa(width), strconv.Itoa(height))
+	})
 }
 
 // SetSize ports setSize (real.dart:197-236): sets the required size of the
@@ -293,38 +316,36 @@ func (c *NativeVideoController) OnVideoParams(dw, dh, rotate int64) {
 // Remember:
 //   - "Premature optimization is the root of all evil"
 //   - "With great power comes great responsibility"
+//
+// port: the dispatcher orders SetSize with video-parameter events, matching
+// the ordering of Dart's isolate. Call from outside the dispatcher unless
+// it supports inline Sync.
 func (c *NativeVideoController) SetSize(width, height *int) {
-	handle := int64(c.handle)
-	c.mu.Lock()
-	if dartIntEqual(c.width, width) && dartIntEqual(c.height, height) {
+	width, height = copyDimension(width), copyDimension(height)
+	c.manager.dispatcher().Sync(func() {
+		c.mu.Lock()
+		if dartIntEqual(c.width, width) && dartIntEqual(c.height, height) {
+			c.mu.Unlock()
+			return
+		}
+
+		var w, h string
+		if width != nil && height != nil {
+			c.width, c.height = width, height
+			w, h = strconv.Itoa(*width), strconv.Itoa(*height)
+		} else {
+			c.width, c.height = nil, nil
+			w, h = dartIntToString(c.videoParamsWidth), dartIntToString(c.videoParamsHeight)
+		}
 		c.mu.Unlock()
-		// No need to resize if the requested size is same as the current size.
-		return
-	}
-	if width != nil && height != nil {
-		w, h := *width, *height
-		c.width = &w
-		c.height = &h
-		c.mu.Unlock()
-		c.invokeSetSize(handle, strconv.Itoa(w), strconv.Itoa(h))
-	} else {
-		c.width = nil
-		c.height = nil
-		vw, vh := dartIntToString(c.videoParamsWidth), dartIntToString(c.videoParamsHeight)
-		c.mu.Unlock()
-		c.invokeSetSize(handle, vw, vh)
-	}
+		c.setSizeOnDispatcher(w, h)
+	})
 }
 
-// invokeSetSize is invokeMethod('VideoOutputManager.SetSize', ...).
-//
-// port: a synchronous call on main; the native side parses the strings with
-// Int64(str), nil for "null".
-func (c *NativeVideoController) invokeSetSize(handle int64, width, height string) {
-	m := c.manager
-	m.dispatcher().Sync(func() {
-		m.SetSize(handle, parseInt64(width), parseInt64(height))
-	})
+// setSizeOnDispatcher is invokeMethod('VideoOutputManager.SetSize', ...).
+// The native side parses the strings with Int64(str), nil for "null".
+func (c *NativeVideoController) setSizeOnDispatcher(width, height string) {
+	c.manager.SetSize(int64(c.handle), parseInt64(width), parseInt64(height))
 }
 
 // Dispose ports _dispose (real.dart:238-250): disposes the instance and

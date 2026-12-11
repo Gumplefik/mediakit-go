@@ -55,6 +55,30 @@ func TestTextureSWInitMPVOnMain(t *testing.T) {
 	h.TerminateDestroy()
 }
 
+func TestTextureSWCloseBeforeQueuedInit(t *testing.T) {
+	h := hwTestHandle(t)
+	defer h.TerminateDestroy()
+	main := NewSerialQueue()
+	defer main.Close()
+
+	var tex *TextureSW
+	main.Sync(func() {
+		tex = NewTextureSW(int64(h), func() {}, main)
+		tex.Close()
+	})
+	main.Sync(func() {}) // let the queued initialization run
+
+	replacement, err := h.NewSWRender()
+	if err != nil {
+		tex.Close() // clean up any leaked context before destroying the handle
+		t.Fatalf("a texture closed before initialization still owns the mpv render context: %v", err)
+	}
+	replacement.Free()
+	if tex.callbackID != 0 || tex.initialization.wait() == nil {
+		t.Fatal("closing the texture did not cancel queued initialization")
+	}
+}
+
 // After load, render fills the buffer with the red first frame. The whole
 // frame is checked, so a stride other than CVPixelBufferGetBytesPerRow would
 // show; 60x45 (the video aspect, so no letterbox) pads rows past 4*60 bytes.
@@ -205,7 +229,9 @@ func TestTextureSWCopyPixelBufferDuringResize(t *testing.T) {
 		})
 	}
 	close(stop)
-	t.Logf("%d pixel buffers copied during 200 resizes", <-copied)
+	if n := <-copied; n == 0 {
+		t.Error("no pixel buffers copied during 200 resizes")
+	}
 
 	onWorker(w, func() { tex.Close() })
 	h.TerminateDestroy()

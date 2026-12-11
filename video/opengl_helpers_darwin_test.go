@@ -13,9 +13,21 @@ import (
 // TextureHW.init does (R§2.1 steps 1-3) and tears them down like its deinit.
 func glTestContext(t *testing.T) (ctx, cache uintptr) {
 	t.Helper()
-	pix := createPixelFormat()
-	ctx = createContext(pix)
-	cache = createTextureCache(ctx, pix)
+	pix, err := createPixelFormat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, err = createContext(pix)
+	if err != nil {
+		deletePixelFormat(pix)
+		t.Fatal(err)
+	}
+	cache, err = createTextureCache(ctx, pix)
+	if err != nil {
+		deletePixelFormat(pix)
+		deleteContext(ctx)
+		t.Fatal(err)
+	}
 	t.Cleanup(func() {
 		deleteTextureCache(cache)
 		cf.Release(cache)

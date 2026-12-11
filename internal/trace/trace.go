@@ -8,6 +8,9 @@ import (
 	"sync"
 )
 
+// Enabled reports whether this build includes trace instrumentation.
+const Enabled = true
+
 var tr struct {
 	sync.Mutex
 	on      bool

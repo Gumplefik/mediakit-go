@@ -349,6 +349,7 @@ func TestVideoOutputExportedLifecycle(t *testing.T) {
 
 	w, ht := int64(96), int64(64)
 	vo.SetSize(&w, &ht)
+	w = 128 // the queued request must still use the submitted width
 	playingTestHandle(t, h)
 	n = reg.waitFor(t, n, "Resize(96x64)", func(e voEvent) bool { return e.kind == "Resize" })
 	if e := reg.snapshot()[n-1]; e.id != id || e.w != 96 || e.h != 64 {
@@ -366,9 +367,8 @@ func TestVideoOutputExportedLifecycle(t *testing.T) {
 	h.TerminateDestroy()
 }
 
-// An exit handler that ends the worker goroutine (runtime.Goexit) while
-// _init fails leaves the texture unassigned; Release must then not panic
-// (plan Risk 1). The render context already on the handle makes
+// A non-terminating exit handler leaves a failed output without a texture.
+// The render context already on the handle makes
 // mpv_render_context_create in TextureHW.initMPV fail.
 func TestVideoOutputReleaseAfterExitInInit(t *testing.T) {
 	h := hwTestHandle(t)
@@ -395,6 +395,9 @@ func TestVideoOutputReleaseAfterExitInInit(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("exit handler not called within 10s")
+	}
+	if err := vo.waitUntilInitialized(); err == nil {
+		t.Fatal("initialization succeeded with an occupied render context")
 	}
 	if vo.closeTexture != nil {
 		t.Fatal("closeTexture assigned although _init ended in the exit handler")

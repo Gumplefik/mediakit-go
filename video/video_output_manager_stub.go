@@ -22,6 +22,11 @@ func (m *VideoOutputManager) Create(handle int64, cfg VideoOutputConfiguration) 
 	log.Printf("media_kit: VideoOutputManager is not ported on %s yet", runtime.GOOS)
 }
 
+func (m *VideoOutputManager) start(handle int64, cfg VideoOutputConfiguration) func() error {
+	m.Create(handle, cfg)
+	return nil
+}
+
 func (m *VideoOutputManager) SetSize(handle int64, width, height *int64) {
 	log.Printf("media_kit: VideoOutputManager is not ported on %s yet", runtime.GOOS)
 }

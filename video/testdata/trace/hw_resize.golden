@@ -14,7 +14,7 @@
 #
 # --- TextureGLContext 1 ---
 # TextureGLContext.swift:19 -> OpenGLHelpers.createPixelBuffer
-worker: CFDictionaryCreate(1)  # OpenGLHelpers.swift:64-67 # port-choice: `[kCVPixelBufferMetalCompatibilityKey: true] as CFDictionary` bridging is an explicit CFDictionaryCreate
+worker: CFDictionaryCreate(1, entry{kCVPixelBufferMetalCompatibilityKey,true})  # OpenGLHelpers.swift:64-67 # port-choice: `[kCVPixelBufferMetalCompatibilityKey: true] as CFDictionary` bridging is an explicit CFDictionaryCreate
 worker: CVPixelBufferCreate(alloc#nil, 64, 48, 0x42475241, dict#1)  # OpenGLHelpers.swift:69-76
 worker: CFRelease(dict#1)  # OpenGLHelpers.swift:64-76 # port-choice: ARC releases the bridged dictionary after its last use
 # TextureGLContext.swift:21-24 -> OpenGLHelpers.createTexture
@@ -44,7 +44,7 @@ worker: glGetError()  # OpenGLHelpers.swift:138 (defer) -> :257
 worker: CGLSetCurrentContext(ctx#nil)  # OpenGLHelpers.swift:139 (defer)
 #
 # --- TextureGLContext 2 ---
-worker: CFDictionaryCreate(1)  # OpenGLHelpers.swift:64-67 # port-choice: `as CFDictionary` bridging
+worker: CFDictionaryCreate(1, entry{kCVPixelBufferMetalCompatibilityKey,true})  # OpenGLHelpers.swift:64-67 # port-choice: `as CFDictionary` bridging
 worker: CVPixelBufferCreate(alloc#nil, 64, 48, 0x42475241, dict#2)  # OpenGLHelpers.swift:69-76
 worker: CFRelease(dict#2)  # OpenGLHelpers.swift:64-76 # port-choice: ARC release of the bridged dictionary
 worker: CVOpenGLTextureCacheCreateTextureFromImage(alloc#nil, cache#1, pb#2, dict#nil)  # OpenGLHelpers.swift:88-94
@@ -71,7 +71,7 @@ worker: glGetError()  # OpenGLHelpers.swift:138 (defer) -> :257
 worker: CGLSetCurrentContext(ctx#nil)  # OpenGLHelpers.swift:139 (defer)
 #
 # --- TextureGLContext 3 ---
-worker: CFDictionaryCreate(1)  # OpenGLHelpers.swift:64-67 # port-choice: `as CFDictionary` bridging
+worker: CFDictionaryCreate(1, entry{kCVPixelBufferMetalCompatibilityKey,true})  # OpenGLHelpers.swift:64-67 # port-choice: `as CFDictionary` bridging
 worker: CVPixelBufferCreate(alloc#nil, 64, 48, 0x42475241, dict#3)  # OpenGLHelpers.swift:69-76
 worker: CFRelease(dict#3)  # OpenGLHelpers.swift:64-76 # port-choice: ARC release of the bridged dictionary
 worker: CVOpenGLTextureCacheCreateTextureFromImage(alloc#nil, cache#1, pb#3, dict#nil)  # OpenGLHelpers.swift:88-94

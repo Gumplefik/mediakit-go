@@ -8,6 +8,16 @@ import (
 // Size stands in for CGSize.
 type Size struct{ Width, Height float64 }
 
+// copyDimension takes a snapshot of an optional width or height.
+// port: Swift and Dart copy optional integers by value.
+func copyDimension[T int | int64](value *T) *T {
+	if value == nil {
+		return nil
+	}
+	dimension := *value
+	return &dimension
+}
+
 // cgFloatDescription is what Swift string interpolation prints for a CGFloat:
 // whole numbers keep a ".0" (64 prints "64.0").
 //

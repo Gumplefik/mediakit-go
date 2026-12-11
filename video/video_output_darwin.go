@@ -48,9 +48,11 @@ type VideoOutput struct {
 	// port: DispatchQueue.main, which Swift reaches as a global.
 	main Dispatcher
 	// port: ARC; the deinit of the TextureHW or TextureSW inside texture,
-	// which SafeResizableTexture does not expose. Nil until _init assigns
-	// it, and stays nil if the exit handler ended _init.
+	// which SafeResizableTexture does not expose. Nil if initialization failed.
 	closeTexture func()
+	// port: the controller needs to observe initialization failures separately
+	// from the upstream resize notification.
+	initialization initialization
 	// closed is closed once dispose has closed the texture. It has no
 	// upstream counterpart (ARC frees the texture whenever the last
 	// reference goes).
@@ -62,13 +64,18 @@ type VideoOutput struct {
 // closure MediaKitVideoPlugin builds (MediaKitVideoPlugin.swift:84-98).
 // The caller owns the returned reference and drops it with Release.
 func NewVideoOutput(handle int64, cfg VideoOutputConfiguration, registry TextureRegistry, main Dispatcher, onResize ResizeFunc) *VideoOutput {
+	return newVideoOutput(handle, cfg, registry, main, onResize, nil)
+}
+
+func newVideoOutput(handle int64, cfg VideoOutputConfiguration, registry TextureRegistry, main Dispatcher, onResize ResizeFunc, onFailure func(*VideoOutput)) *VideoOutput {
 	vo := &VideoOutput{
 		// VideoOutput.swift:34-39, the property initializers.
-		worker:      NewWorker(),
-		textureId:   -1,
-		currentSize: Size{Width: 0, Height: 0},
-		main:        main,
-		closed:      make(chan struct{}),
+		worker:         NewWorker(),
+		textureId:      -1,
+		currentSize:    Size{Width: 0, Height: 0},
+		main:           main,
+		closed:         make(chan struct{}),
+		initialization: newInitialization(),
 	}
 	// port: ARC; the reference returned to the caller.
 	vo.arc.init(vo.dispose)
@@ -81,8 +88,8 @@ func NewVideoOutput(handle int64, cfg VideoOutputConfiguration, registry Texture
 	}
 
 	vo.handle = libmpv.Handle(handle)
-	vo.width = cfg.Width
-	vo.height = cfg.Height
+	vo.width = copyDimension(cfg.Width)
+	vo.height = copyDimension(cfg.Height)
 	vo.enableHardwareAcceleration = cfg.EnableHardwareAcceleration
 	vo.registry = registry
 	// MediaKitVideoPlugin.swift:84-98: channel.invokeMethod("VideoOutput.Resize",
@@ -97,9 +104,19 @@ func NewVideoOutput(handle int64, cfg VideoOutputConfiguration, registry Texture
 	vo.retain()
 	vo.worker.Enqueue(func() {
 		defer vo.release()
-		vo._init()
+		err := vo._init()
+		if err != nil && onFailure != nil {
+			onFailure(vo)
+		}
+		vo.initialization.finish(err)
 	})
 	return vo
+}
+
+// waitUntilInitialized returns after texture initialization and registration,
+// or returns the initialization error. Call from outside the dispatcher.
+func (vo *VideoOutput) waitUntilInitialized() error {
+	return vo.initialization.wait()
 }
 
 // Release drops the reference NewVideoOutput returned.
@@ -138,8 +155,7 @@ func (vo *VideoOutput) dispose() {
 
 		vo.worker.Wait()
 		vo.main.Sync(func() {})
-		// port: ARC; releasing a texture that was never assigned is a no-op
-		// (the exit handler ended _init).
+		// port: ARC; releasing a texture that was never assigned is a no-op.
 		if vo.closeTexture != nil {
 			vo.closeTexture()
 		}
@@ -150,6 +166,7 @@ func (vo *VideoOutput) dispose() {
 // size applies from the next job on the worker. A nil width or height means
 // the size mpv reports for the video.
 func (vo *VideoOutput) SetSize(width, height *int64) {
+	width, height = copyDimension(width), copyDimension(height)
 	// port: ARC; the job holds self strongly until it has run.
 	vo.retain()
 	vo.worker.Enqueue(func() {
@@ -160,7 +177,8 @@ func (vo *VideoOutput) SetSize(width, height *int64) {
 }
 
 // _init ports _init() (VideoOutput.swift:79-127). It runs on the worker.
-func (vo *VideoOutput) _init() {
+// port: return initialization failures to the controller.
+func (vo *VideoOutput) _init() error {
 	enableHardwareAcceleration := vo.enableHardwareAcceleration
 	if videoOutputIsSimulator {
 		enableHardwareAcceleration = false
@@ -176,32 +194,52 @@ func (vo *VideoOutput) _init() {
 		)
 	}
 
+	var sw *TextureSW
 	if enableHardwareAcceleration {
-		t := NewTextureHW(
+		t, err := newTextureHW(
 			int64(vo.handle),
 			// Use `weak self` to prevent memory leaks
 			vo.weakUpdateCallback,
 			vo.main,
 		)
+		if err != nil {
+			return waitForExitHandler(err)
+		}
 		vo.texture = NewSafeResizableTexture(t)
 		vo.closeTexture = t.Close
 	} else {
-		t := NewTextureSW(
+		sw = NewTextureSW(
 			int64(vo.handle),
 			// Use `weak self` to prevent memory leaks
 			vo.weakUpdateCallback,
 			vo.main,
 		)
-		vo.texture = NewSafeResizableTexture(t)
-		vo.closeTexture = t.Close
+		vo.texture = NewSafeResizableTexture(sw)
+		vo.closeTexture = sw.Close
 	}
 
 	// port: [weak self] is never nil here: the running job holds self
-	// strongly. main.Sync also gives the worker a happens-before edge for
-	// what main wrote before it (TextureSW.initMPV's render context).
+	// strongly. Submit registration behind SW initialization, as upstream.
 	vo.main.Sync(func() {
+		if sw != nil {
+			// port: register only on success. On failure, the exit handler
+			// may still be running, and the dispatcher must not wait on it.
+			select {
+			case <-sw.initialization.done:
+				if sw.initialization.err != nil {
+					return
+				}
+			default:
+				return
+			}
+		}
 		vo.registerTextureId()
 	})
+	if sw != nil {
+		// port: only failure can still be waiting on the handler here.
+		return sw.initialization.wait()
+	}
+	return nil
 }
 
 // weakUpdateCallback ports the updateCallback closures passed to the

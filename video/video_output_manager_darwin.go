@@ -35,12 +35,24 @@ func (m *VideoOutputManager) dispatcher() Dispatcher { return m.main }
 //
 // An existing VideoOutput for handle is replaced and released.
 func (m *VideoOutputManager) Create(handle int64, cfg VideoOutputConfiguration) {
-	videoOutput := NewVideoOutput(
+	m.start(handle, cfg)
+}
+
+// port: keep the initialization result for the controller and drop a failed output.
+func (m *VideoOutputManager) start(handle int64, cfg VideoOutputConfiguration) func() error {
+	videoOutput := newVideoOutput(
 		handle,
 		cfg,
 		m.registry,
 		m.main,
 		m.onResize,
+		func(failed *VideoOutput) {
+			m.main.Sync(func() {
+				if m.videoOutputs[handle] == failed {
+					m.Dispose(handle)
+				}
+			})
+		},
 	)
 
 	old := m.videoOutputs[handle]
@@ -50,6 +62,7 @@ func (m *VideoOutputManager) Create(handle int64, cfg VideoOutputConfiguration) 
 	if old != nil {
 		old.Release()
 	}
+	return videoOutput.waitUntilInitialized
 }
 
 // SetSize ports setSize(handle:width:height:) (VideoOutputManager.swift:30-44),

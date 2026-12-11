@@ -68,7 +68,12 @@ func TestTextureCacheFromPixelBuffer(t *testing.T) {
 	if OpenGLTextureGetName(tex) == 0 {
 		t.Fatal("texture name is 0")
 	}
-	t.Logf("FINDING R§10.1: CVOpenGLTextureGetTarget = %#x (GL_TEXTURE_RECTANGLE = 0x84F5)", OpenGLTextureGetTarget(tex))
-	t.Logf("FINDING R§10.2: CVPixelBufferGetIOSurface != 0: %v", PixelBufferGetIOSurface(pb) != 0)
+	const textureRectangle = 0x84F5
+	if target := OpenGLTextureGetTarget(tex); target != textureRectangle {
+		t.Errorf("texture target = %#x, want GL_TEXTURE_RECTANGLE (%#x)", target, textureRectangle)
+	}
+	if PixelBufferGetIOSurface(pb) == 0 {
+		t.Error("pixel buffer is not backed by an IOSurface")
+	}
 	OpenGLTextureCacheFlush(cache, 0)
 }
