@@ -23,6 +23,10 @@ var ErrNotFound = errors.New("libmpv not found")
 
 const libName = "libmpv.2.dylib"
 
+// bundledLibName is the name media_kit's prebuilt macOS packages
+// (media-kit/libmpv-darwin-build) give the library.
+const bundledLibName = "libmpv.dylib"
+
 type libraryIdentity struct {
 	path string
 	file os.FileInfo
@@ -66,7 +70,11 @@ func Load(paths ...string) error {
 func defaultPaths() []string {
 	var out []string
 	if exe, err := os.Executable(); err == nil {
-		out = append(out, filepath.Join(filepath.Dir(exe), "..", "Frameworks", libName))
+		frameworks := filepath.Join(filepath.Dir(exe), "..", "Frameworks")
+		out = append(out,
+			filepath.Join(frameworks, libName),
+			filepath.Join(frameworks, bundledLibName),
+		)
 	}
 	return append(out,
 		"/opt/homebrew/lib/"+libName,

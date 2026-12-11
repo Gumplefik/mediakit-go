@@ -102,6 +102,9 @@ type testPlayer struct {
 // videoParamsReply is the reply userdata of the video-params observation.
 const videoParamsReply = 1
 
+// mpvErrorPropertyNotFound is MPV_ERROR_PROPERTY_NOT_FOUND.
+const mpvErrorPropertyNotFound int32 = -8
+
 // newTestPlayer runs media_kit's Player init and then
 // NativeVideoController.create with enableHardwareAcceleration = hw. Nothing
 // is loaded yet. The player is torn down at the end of the test unless the
@@ -136,6 +139,11 @@ func newTestPlayer(t *testing.T, hw bool) *testPlayer {
 	// The properties after it.
 	for _, kv := range playerProperties() {
 		if c := h.SetPropertyStringRaw(kv[0], kv[1]); c != 0 {
+			// media_kit ignores these results. A libmpv built without Lua
+			// (media_kit's prebuilt macOS packages) has no osc property.
+			if kv[0] == "osc" && c == mpvErrorPropertyNotFound {
+				continue
+			}
 			h.TerminateDestroy()
 			t.Fatalf("set property %s=%s: %s", kv[0], kv[1], libmpv.ErrorString(int(c)))
 		}

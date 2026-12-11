@@ -8,7 +8,9 @@ type MPVHandle = libmpv.Handle
 
 // LoadLibMPV loads the bindings used by video. Call it before passing an
 // initialized host-owned MPVHandle to this package. With no paths, it searches
-// the app's Frameworks directory and the standard macOS install locations.
+// the app's Frameworks directory (libmpv.2.dylib, then libmpv.dylib as
+// media_kit's prebuilt packages name it) and the standard macOS install
+// locations.
 // Explicit paths disable that search. If the host loads libmpv itself, pass
 // the path to the same library. A process already bound to a different file
 // returns an error.

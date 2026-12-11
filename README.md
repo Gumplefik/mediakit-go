@@ -16,6 +16,7 @@ import "github.com/Gumplefik/mediakit-go/video"
 - [与 media_kit 的对比](#与-media_kit-的对比)
 - [快速上手](#快速上手)
 - [宿主需要提供什么](#宿主需要提供什么)
+- [分发 libmpv](#分发-libmpv)
 - [线程模型](#线程模型)
 - [生命周期与关闭顺序](#生命周期与关闭顺序)
 - [API 参考](#api-参考)
@@ -110,6 +111,26 @@ controller.Dispose()
 | 尺寸回调 | `ResizeFunc` | 一般直接传 `video.OnVideoOutputResize`。宿主也想收到通知的话，可以包一层：先调用 `video.OnVideoOutputResize`，再做自己的事 |
 | mpv 事件 | — | 宿主监听 `video-params`，把 `dw`、`dh`、`rotate` 转给 `OnVideoParams` |
 
+## 分发 libmpv
+
+本库在运行时加载 libmpv，不自带。要让应用在没有装 Homebrew 或 MacPorts 的机器上直接运行，把 libmpv 放进 app 里一起分发。推荐用 media_kit 自己使用的预编译包 [media-kit/libmpv-darwin-build](https://github.com/media-kit/libmpv-darwin-build)：
+
+1. 下载 `libmpv-libs_<版本>_macos-universal-video-default.tar.gz`。universal 同时包含 Intel 和 Apple Silicon；`default` 版是 LGPL，可以用于闭源应用；`encodersgpl` 版是 GPL。
+2. 把包里所有 dylib（v0.7.3 是 18 个）放进 `YourApp.app/Contents/Frameworks/`。
+3. 给可执行文件加 rpath。这些库之间用 `@rpath` 相互引用，Go 编译出的程序默认没有 rpath：
+
+   ```bash
+   install_name_tool -add_rpath @executable_path/../Frameworks YourApp.app/Contents/MacOS/YourApp
+   ```
+
+4. 用自己的证书签名每个 dylib 和整个 app，再做公证。包里的库没有签名。
+5. `LoadLibMPV()` 不传路径时，会先找 `Frameworks/libmpv.2.dylib`，再找 `Frameworks/libmpv.dylib`（这个包里的文件名），所以不需要额外设置。
+
+用 v0.7.3（mpv 0.36.0、FFmpeg 6.0）验证过：本库的测试全部通过，只有一处例外，见下面第 2 条。使用时注意：
+
+- 这个包没有编译 Lua，没有 `osc` 属性，设置 `osc=no` 会返回 property not found，忽略即可。
+- mpv 0.36 用软件渲染（`EnableHardwareAcceleration: false`）播放旋转 90° 的视频时，会在 `mp_image_crop` 断言失败，整个进程 abort。硬件加速（默认）没有这个问题，mpv 0.42 也没有。用这个包时请保持硬件加速开启。
+
 ## 线程模型
 
 | 线程 | 做什么 |
@@ -143,7 +164,7 @@ controller.Dispose()
 
 | API | 说明 |
 |---|---|
-| `func LoadLibMPV(paths ...string) error` | 加载 libmpv。不传路径时依次尝试 app 的 `Frameworks` 目录和常见安装位置；传了路径就只试这些路径。进程里只能绑定一份库：已经绑定后，再请求别的文件会报错 |
+| `func LoadLibMPV(paths ...string) error` | 加载 libmpv。不传路径时依次尝试 app 的 `Frameworks` 目录（`libmpv.2.dylib`、`libmpv.dylib`）和常见安装位置；传了路径就只试这些路径。进程里只能绑定一份库：已经绑定后，再请求别的文件会报错 |
 | `type MPVHandle = libmpv.Handle` | mpv 句柄的地址。宿主用 `video.MPVHandle(ptr)` 转换 |
 | `func SetExitHandler(f func(code int))` | 替换上游的 `exit(code)`，传 nil 恢复 `os.Exit` |
 

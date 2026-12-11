@@ -79,3 +79,18 @@ func TestLoadDefault(t *testing.T) {
 		t.Fatalf("client API major = %d, want 2", major)
 	}
 }
+
+// The app's Frameworks directory is searched first, under both the usual
+// name and the name media_kit's prebuilt packages use.
+func TestDefaultPathsSearchBundledNames(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Skip(err)
+	}
+	frameworks := filepath.Join(filepath.Dir(exe), "..", "Frameworks")
+	paths := defaultPaths()
+	want := []string{filepath.Join(frameworks, "libmpv.2.dylib"), filepath.Join(frameworks, "libmpv.dylib")}
+	if len(paths) < 2 || paths[0] != want[0] || paths[1] != want[1] {
+		t.Fatalf("defaultPaths()[:2] = %q, want %q", paths, want)
+	}
+}
