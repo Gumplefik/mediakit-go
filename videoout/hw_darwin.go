@@ -286,6 +286,9 @@ func (r *hwRenderer) freeBuffer(b *hwBuffer) {
 // render draws the current frame into a free buffer, waits for the GPU to
 // finish it, and publishes it.
 func (r *hwRenderer) render() error {
+	if len(r.bufs) == 0 {
+		return errUnsized
+	}
 	b := r.pick()
 	if b == nil {
 		return errBusy
@@ -330,6 +333,14 @@ func (r *hwRenderer) render() error {
 }
 
 // pick returns the next buffer nobody else holds, or nil.
+func (r *hwRenderer) skip() error {
+	if err := r.makeCurrent(); err != nil {
+		return err
+	}
+	defer r.nat.setCurrentContext(0)
+	return skipFrame(r.nat, r.mpv, "opengl")
+}
+
 func (r *hwRenderer) pick() *hwBuffer {
 	for i := range r.bufs {
 		b := r.bufs[(r.next+i)%len(r.bufs)]

@@ -251,6 +251,11 @@ func (o *Output) renderFrame() {
 		o.waitFrame = false
 		o.force = false
 		err = o.r.render()
+		if errors.Is(err, errUnsized) {
+			if err = o.r.skip(); err == nil {
+				return // nothing to show; the resize redraws
+			}
+		}
 	}
 	// A real draw or an update error supersedes the old retry. An empty
 	// wake returned above and left it armed.

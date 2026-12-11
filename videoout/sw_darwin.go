@@ -104,6 +104,9 @@ func (r *swRenderer) resize(w, h, rot int) error {
 
 // render draws the current frame into a free buffer and publishes it.
 func (r *swRenderer) render() error {
+	if len(r.bufs) == 0 {
+		return errUnsized
+	}
 	var b *swBuffer
 	for i := range r.bufs {
 		c := r.bufs[(r.next+i)%len(r.bufs)]
@@ -150,6 +153,8 @@ func (r *swRenderer) render() error {
 	r.frames.publish(b.pb, r.w, r.h)
 	return nil
 }
+
+func (r *swRenderer) skip() error { return skipFrame(r.nat, r.mpv, "sw") }
 
 // draw has mpv render w x h bgr0 pixels at dst.
 func (r *swRenderer) draw(dst unsafe.Pointer, stride, w, h int) int32 {

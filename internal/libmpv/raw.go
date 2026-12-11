@@ -19,6 +19,7 @@ const (
 	RenderParamX11Display         = 8
 	RenderParamWLDisplay          = 9
 	RenderParamBlockForTargetTime = 12
+	RenderParamSkipRendering      = 13
 	RenderParamSWSize             = 17
 	RenderParamSWFormat           = 18
 	RenderParamSWStride           = 19

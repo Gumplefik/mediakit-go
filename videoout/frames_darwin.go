@@ -2,7 +2,11 @@ package videoout
 
 import (
 	"errors"
+	"fmt"
 	"sync"
+	"unsafe"
+
+	"github.com/Gumplefik/mediakit-go/internal/libmpv"
 )
 
 // frames holds the published frame: the pixel buffer CopyPixelBuffer hands
@@ -69,6 +73,13 @@ func (f *frames) clear() {
 // frame is skipped. It is not a render failure.
 var errBusy = errors.New("videoout: all buffers in use")
 
+// errUnsized: the renderer has no buffers yet, as the video's size is not
+// known. mpv often publishes the size only after its video output has
+// handed over the first frame, and it waits up to 0.2 s for each frame to
+// be rendered: so the frame is skipped (renderer.skip) rather than left
+// waiting.
+var errUnsized = errors.New("videoout: no buffers yet")
+
 // buffersPerSize is how many pixel buffers a renderer draws into in turn:
 // one published, one a consumer may still hold, one to draw.
 const buffersPerSize = 3
@@ -89,10 +100,28 @@ type renderer interface {
 	// renderer rotates and gets 0).
 	resize(w, h, rot int) error
 	// render draws the current video frame into a free buffer and
-	// publishes it. errBusy skips a frame; any other error is a failure.
+	// publishes it. errBusy skips a frame and errUnsized asks for skip; any
+	// other error is a failure.
 	render() error
+	// skip has mpv take the current frame without drawing it.
+	skip() error
 	// setGPU moves rendering to the GPU with this registry ID (HW only).
 	setGPU(registryID uint64) error
 	// close releases everything; the renderer is not used afterwards.
 	close()
+}
+
+// skipFrame has mpv take its current frame without drawing it
+// (MPV_RENDER_PARAM_SKIP_RENDERING): its timing goes on as if drawn. api
+// names the render API, for the error.
+func skipFrame(nat *natives, r libmpv.RenderContext, api string) error {
+	skip := int32(1)
+	params := []libmpv.RenderParam{
+		{Type: libmpv.RenderParamSkipRendering, Data: unsafe.Pointer(&skip)},
+		{Type: libmpv.RenderParamInvalid},
+	}
+	if code := nat.renderRender(r, params); code < 0 {
+		return fmt.Errorf("mpv_render_context_render(%s, skip): %s (%d)", api, libmpv.ErrorString(int(code)), code)
+	}
+	return nil
 }
