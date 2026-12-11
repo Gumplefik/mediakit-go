@@ -4,7 +4,9 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"unsafe"
 
+	"github.com/Gumplefik/mediakit-go/internal/cv"
 	"github.com/Gumplefik/mediakit-go/internal/libmpv"
 )
 
@@ -72,6 +74,7 @@ func TestSWRender(t *testing.T) {
 	load(t, e.h, true, "mediakit", "quadrants.mkv")
 	pb := e.renderFrame(64, 48, 0)
 	checkQuadrants(t, pb, 64, 48, [4]rgb{red, green, blue, white})
+	checkOpaque(t, pb, 64, 48)
 	e.n.release(pb)
 	e.finish()
 }
@@ -96,6 +99,7 @@ func TestSWRotation(t *testing.T) {
 	w, h := int(dh), int(dw)
 	pb := e.renderFrame(w, h, normRotation(demux))
 	checkQuadrants(t, pb, w, h, [4]rgb{green, white, red, blue})
+	checkOpaque(t, pb, w, h)
 	e.n.release(pb)
 
 	// Back to an unrotated video in the same renderer.
@@ -104,6 +108,25 @@ func TestSWRotation(t *testing.T) {
 	checkQuadrants(t, pb, 64, 48, [4]rgb{red, green, blue, white})
 	e.n.release(pb)
 	e.finish()
+}
+
+func checkOpaque(t *testing.T, pb uintptr, w, h int) {
+	t.Helper()
+	const readOnly = 1
+	if code := cv.PixelBufferLockBaseAddress(pb, readOnly); code != 0 {
+		t.Fatalf("lock: %d", code)
+	}
+	defer cv.PixelBufferUnlockBaseAddress(pb, readOnly)
+	base := cv.PixelBufferGetBaseAddress(pb)
+	stride := int(cv.PixelBufferGetBytesPerRow(pb))
+	for y := range h {
+		row := unsafe.Slice((*byte)(unsafe.Add(base, y*stride)), w*4)
+		for x := range w {
+			if alpha := row[4*x+3]; alpha != 0xff {
+				t.Fatalf("alpha at (%d, %d) = %#x, want 0xff", x, y, alpha)
+			}
+		}
+	}
 }
 
 func TestSWCreateFails(t *testing.T) {

@@ -134,7 +134,8 @@ func (r *swRenderer) render() error {
 		}
 	}
 	code := r.draw(dst, dstStride, rw, rh)
-	if code >= 0 && r.rot != 0 {
+	if code >= 0 {
+		// The bgr0 format does not set alpha, but the CVPixelBuffer is BGRA.
 		rotateBGRA(base, stride, dst, dstStride, rw, rh, r.rot)
 	}
 	r.nat.unlockBase(b.pb)

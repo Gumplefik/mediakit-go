@@ -2,15 +2,15 @@ package videoout
 
 import "unsafe"
 
-// rotateBGRA writes src, a w x h picture of 4-byte pixels with srcStride
-// bytes per row, into dst rotated clockwise by deg (0, 90, 180 or 270), as
-// mpv's rotate means. dst is h x w for 90 and 270, w x h otherwise, with
-// dstStride bytes per row. It copies in tiles to stay in cache.
+// rotateBGRA copies a w x h BGR0 picture into opaque BGRA, rotated clockwise
+// by deg (0, 90, 180 or 270). dst is h x w for 90 and 270. It copies in tiles
+// to stay in cache. The supported macOS architectures are little-endian.
 func rotateBGRA(dst unsafe.Pointer, dstStride int, src unsafe.Pointer, srcStride, w, h, deg int) {
 	px := func(base unsafe.Pointer, stride, x, y int) *uint32 {
 		return (*uint32)(unsafe.Add(base, y*stride+x*4))
 	}
 	const tile = 32
+	const opaque = 0xff000000
 	switch deg {
 	case 90:
 		// dst (x, y) = src (y, h-1-x); dst is h wide.
@@ -18,7 +18,7 @@ func rotateBGRA(dst unsafe.Pointer, dstStride int, src unsafe.Pointer, srcStride
 			for tx := 0; tx < w; tx += tile {
 				for sy := ty; sy < min(ty+tile, h); sy++ {
 					for sx := tx; sx < min(tx+tile, w); sx++ {
-						*px(dst, dstStride, h-1-sy, sx) = *px(src, srcStride, sx, sy)
+						*px(dst, dstStride, h-1-sy, sx) = *px(src, srcStride, sx, sy) | opaque
 					}
 				}
 			}
@@ -26,7 +26,7 @@ func rotateBGRA(dst unsafe.Pointer, dstStride int, src unsafe.Pointer, srcStride
 	case 180:
 		for sy := 0; sy < h; sy++ {
 			for sx := 0; sx < w; sx++ {
-				*px(dst, dstStride, w-1-sx, h-1-sy) = *px(src, srcStride, sx, sy)
+				*px(dst, dstStride, w-1-sx, h-1-sy) = *px(src, srcStride, sx, sy) | opaque
 			}
 		}
 	case 270:
@@ -35,15 +35,16 @@ func rotateBGRA(dst unsafe.Pointer, dstStride int, src unsafe.Pointer, srcStride
 			for tx := 0; tx < w; tx += tile {
 				for sy := ty; sy < min(ty+tile, h); sy++ {
 					for sx := tx; sx < min(tx+tile, w); sx++ {
-						*px(dst, dstStride, sy, w-1-sx) = *px(src, srcStride, sx, sy)
+						*px(dst, dstStride, sy, w-1-sx) = *px(src, srcStride, sx, sy) | opaque
 					}
 				}
 			}
 		}
 	default:
-		for y := 0; y < h; y++ {
-			copy(unsafe.Slice((*byte)(unsafe.Add(dst, y*dstStride)), w*4),
-				unsafe.Slice((*byte)(unsafe.Add(src, y*srcStride)), w*4))
+		for y := range h {
+			for x := range w {
+				*px(dst, dstStride, x, y) = *px(src, srcStride, x, y) | opaque
+			}
 		}
 	}
 }

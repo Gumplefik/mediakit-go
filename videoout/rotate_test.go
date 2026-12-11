@@ -35,9 +35,8 @@ func TestRotateBGRA(t *testing.T) {
 					case 270:
 						sx, sy = w-1-y, x
 					}
-					if got, want := dst[y*(dw+pad)+x], uint32(sy<<16|sx); got != want {
-						t.Fatalf("%dx%d rotated %d: dst(%d,%d) = src(%d,%d), want src(%d,%d)",
-							w, h, deg, x, y, got&0xffff, got>>16, sx, sy)
+					if got, want := dst[y*(dw+pad)+x], 0xff000000|uint32(sy<<16|sx); got != want {
+						t.Fatalf("%dx%d rotated %d: dst(%d,%d) = %#x, want %#x", w, h, deg, x, y, got, want)
 					}
 				}
 				// The padding is left alone.
@@ -56,11 +55,11 @@ func TestRotateBGRAQuadrants(t *testing.T) {
 	src := []uint32{1, 2, 3, 4} // 2x2: 1 2 / 3 4
 	dst := make([]uint32, 4)
 	rotateBGRA(unsafe.Pointer(&dst[0]), 8, unsafe.Pointer(&src[0]), 8, 2, 2, 90)
-	if want := []uint32{3, 1, 4, 2}; [4]uint32(dst) != [4]uint32(want) {
+	if want := [4]uint32{0xff000003, 0xff000001, 0xff000004, 0xff000002}; [4]uint32(dst) != want {
 		t.Errorf("90: %v, want %v", dst, want)
 	}
 	rotateBGRA(unsafe.Pointer(&dst[0]), 8, unsafe.Pointer(&src[0]), 8, 2, 2, 270)
-	if want := []uint32{2, 4, 1, 3}; [4]uint32(dst) != [4]uint32(want) {
+	if want := [4]uint32{0xff000002, 0xff000004, 0xff000001, 0xff000003}; [4]uint32(dst) != want {
 		t.Errorf("270: %v, want %v", dst, want)
 	}
 }
