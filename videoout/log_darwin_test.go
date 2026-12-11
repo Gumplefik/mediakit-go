@@ -32,8 +32,7 @@ func (r *recorder) Handle(_ context.Context, rec slog.Record) error {
 	return nil
 }
 
-func (r *recorder) find(t *testing.T, parts ...string) {
-	t.Helper()
+func (r *recorder) contains(parts ...string) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 next:
@@ -43,9 +42,9 @@ next:
 				continue next
 			}
 		}
-		return
+		return true
 	}
-	t.Errorf("no log record with %q in:\n%s", parts, strings.Join(r.recs, "\n"))
+	return false
 }
 
 // The logger hears what videoout does: the library, the renderer and GPU,
@@ -61,14 +60,78 @@ func TestLogging(t *testing.T) {
 	e.l.failOn("renderRender:opengl", e.l.count("renderRender:opengl")+1, -1)
 	e.o.SetSize(66, 50)
 	waitFor(t, "fallback", func() bool { return e.o.Path() == PathSW })
+	for _, parts := range [][]string{
+		{"INFO", "opening", "libmpv=/"},
+		{"INFO", "HW renderer created", "gpu="},
+		{"WARN", "render failed", "mpv_render_context_render(opengl)"},
+		{"WARN", "falling back to SW", "err="},
+		{"INFO", "SW renderer created"},
+	} {
+		waitFor(t, strings.Join(parts, " "), func() bool { return rec.contains(parts...) })
+	}
 	e.finish()
+	waitFor(t, "close log", func() bool { return rec.contains("INFO", "closed") })
+}
 
-	rec.find(t, "INFO", "opening", "libmpv=/")
-	rec.find(t, "INFO", "HW renderer created", "gpu=")
-	rec.find(t, "WARN", "render failed", "mpv_render_context_render(opengl)")
-	rec.find(t, "WARN", "falling back to SW", "err=")
-	rec.find(t, "INFO", "SW renderer created")
-	rec.find(t, "INFO", "closed")
+type callbackHandler struct {
+	slog.Handler
+	onRecord func(slog.Record)
+}
+
+func (h callbackHandler) Enabled(context.Context, slog.Level) bool { return true }
+func (h callbackHandler) Handle(_ context.Context, rec slog.Record) error {
+	h.onRecord(rec)
+	return nil
+}
+
+func TestLoggerCanCloseOutput(t *testing.T) {
+	for _, message := range []string{"videoout: render failed", "videoout: HW path failed, falling back to SW"} {
+		t.Run(message, func(t *testing.T) {
+			e := newOutEnv(t)
+			closed := make(chan struct{})
+			var once sync.Once
+			handler := callbackHandler{Handler: slog.DiscardHandler, onRecord: func(rec slog.Record) {
+				if rec.Message == message {
+					once.Do(func() { e.o.Close(); close(closed) })
+				}
+			}}
+			if err := e.open(Options{Logger: slog.New(handler)}); err != nil {
+				t.Fatal(err)
+			}
+			load(t, e.h, true, "mediakit", "quadrants.mkv")
+			e.n.release(e.waitFrame(64, 48))
+			e.l.failOn("renderRender:opengl", e.l.count("renderRender:opengl")+1, -1)
+			e.o.SetSize(66, 50)
+			awaitSignal(t, closed, "Close from the log handler")
+			e.finish()
+		})
+	}
+}
+
+func TestCloseDoesNotWaitForLogger(t *testing.T) {
+	e := newOutEnv(t)
+	entered, resume, closed := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	defer close(resume)
+	handler := callbackHandler{Handler: slog.DiscardHandler, onRecord: func(rec slog.Record) {
+		if rec.Message == "videoout: SW renderer created" {
+			close(entered)
+			<-resume
+		}
+	}}
+	opened := make(chan struct{})
+	var err error
+	go func() {
+		err = e.open(Options{Mode: ModeSWOnly, Logger: slog.New(handler)})
+		close(opened)
+	}()
+	awaitSignal(t, entered, "blocking log handler")
+	awaitSignal(t, opened, "Open while handler is blocked")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { e.o.Close(); close(closed) }()
+	awaitSignal(t, closed, "Close while handler is blocked")
+	e.finish()
 }
 
 // With no Logger, videoout prints nothing. The test runs itself in a child

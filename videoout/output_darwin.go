@@ -35,11 +35,12 @@ const retryDelay = 10 * time.Millisecond
 //     shutdown. It may wait on the render thread;
 //   - the notify goroutine calls OnFrame and OnPathChange.
 type Output struct {
-	h   libmpv.Handle
-	c   libmpv.Handle // weak client; control goroutine only, wakeups via post
-	opt Options
-	log *slog.Logger
-	nat *natives
+	h        libmpv.Handle
+	c        libmpv.Handle // weak client; control goroutine only, wakeups via post
+	opt      Options
+	log      *slog.Logger
+	nat      *natives
+	logQueue *queuedHandler
 
 	frames     *frames
 	jobs       chan func() // to the render thread
@@ -105,10 +106,13 @@ func open(h libmpv.Handle, opt Options, nat *natives) (_ *Output, err error) {
 	if err := loadNatives(); err != nil {
 		return nil, err
 	}
-	log := opt.Logger
-	if log == nil {
-		log = slog.New(slog.DiscardHandler)
-	}
+	log, logQueue := newLogQueue(opt.Logger)
+	var opened bool
+	defer func() {
+		if !opened {
+			logQueue.stop(false)
+		}
+	}()
 	if rep, ok := libmpv.Loaded(); ok {
 		log.Info("videoout: opening", "libmpv", rep.Path, "mode", opt.Mode)
 	}
@@ -120,6 +124,7 @@ func open(h libmpv.Handle, opt Options, nat *natives) (_ *Output, err error) {
 		h:           h,
 		opt:         opt,
 		log:         log,
+		logQueue:    logQueue,
 		nat:         nat,
 		jobs:        make(chan func()),
 		wake:        make(chan struct{}, 1),
@@ -177,6 +182,7 @@ func open(h libmpv.Handle, opt Options, nat *natives) (_ *Output, err error) {
 	}
 	o.setPath(o.r.path(), nil)
 	go o.controlLoop()
+	opened = true
 	return o, nil
 }
 
@@ -648,7 +654,7 @@ func (o *Output) Close() error {
 		if o.opt.TerminateOnClose && !shutdown {
 			o.h.TerminateDestroy()
 		}
-		o.log.Info("videoout: closed")
+		o.logQueue.stop(true)
 	})
 	// An external closer must not hold closeOnce while joining a callback
 	// that might itself be trying to Close.

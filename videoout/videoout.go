@@ -77,7 +77,8 @@ type Options struct {
 	GPURegistryID uint64
 	// Logger receives what videoout does: the libmpv loaded, the path and
 	// GPU chosen, fallbacks and their causes, render errors, teardown. Nil
-	// logs nothing.
+	// logs nothing. Records are delivered asynchronously. A full queue or
+	// shutdown can drop queued records. Close does not wait for the handler.
 	Logger *slog.Logger
 	// OnFrame is called when a new frame can be taken with CopyPixelBuffer.
 	// It runs on a goroutine of its own, never concurrently with itself or
