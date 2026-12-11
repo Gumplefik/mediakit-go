@@ -32,33 +32,44 @@ import "github.com/Gumplefik/mediakit-go/videoout" // 第二层：可靠的渲�
 
 `videoout.Output` 把宿主的 mpv 播放器的画面渲染成 `CVPixelBuffer`（32BGRA，IOSurface 支持），和第一层做法相同，但不再保留 media_kit 的问题。它不改 `video/`，不需要宿主的主线程 Dispatcher。
 
+`libmpvPath` 是宿主用来创建 `handle` 的那份 libmpv 的绝对路径。下面的代码放在宿主返回 `error` 的播放函数中。
+
 ```go
-video.LoadLibMPV()                       // 与宿主用同一个 libmpv
+if err := video.LoadLibMPV(libmpvPath); err != nil {
+	return fmt.Errorf("加载宿主的 libmpv: %w", err)
+}
 out, err := videoout.Open(handle, videoout.Options{
 	Logger:        logger,                // nil 时什么都不打印
 	GPURegistryID: metalDevice.RegistryID, // 0 表示由系统选
 	OnFrame:       func() { markNeedsRedraw() },
 	OnPathChange:  func(p videoout.Path, cause error) { /* PathNone 时换用自己的 CPU 路径 */ },
 })
-if errors.Is(err, videoout.ErrNoRenderer) { /* HW 和 SW 都建不起来 */ }
+if err != nil {
+	return fmt.Errorf("打开视频输出: %w", err)
+}
+defer out.Close()
 
-pb := out.CopyPixelBuffer() // +1 retain，用完 CFRelease；没有帧时为 0
-out.Close()                 // 返回时一切已释放
-mpvTerminateDestroy(handle) // 现在可以安全销毁（或设置 TerminateOnClose）
+// 在宿主的绘制循环中取最新帧。
+if pb := out.CopyPixelBuffer(); pb != 0 {
+	drawFrame(pb)
+	cfRelease(pb) // 归还 CopyPixelBuffer 给宿主的 +1 引用
+}
 ```
+
+宿主在 `Close` 返回后可调用 `mpv_terminate_destroy`。若成功 `Open` 时设置了 `TerminateOnClose`，由 `Close` 销毁句柄，宿主不得再销毁它。
 
 | 问题（第一层 / media_kit） | videoout 的做法 |
 |---|---|
 | 纹理异步关闭，过早 `mpv_terminate_destroy` 会 abort | `Close()` 阻塞到全部释放；宿主若先销毁 mpv，videoout 自己的弱客户端收到 shutdown，及时释放 render context，不会 abort |
 | 失败时 `exit(1)` | 全部返回错误，已创建的对象按相反顺序释放 |
-| HW 失败就没有画面 | `ModeAuto`：创建时 HW 不行就用 SW；运行中 HW 连续失败 3 次（或 resize 失败）自动切到 SW 并调用 `OnPathChange(PathSW, 原因)`；SW 也失败则 `OnPathChange(PathNone, err)` |
+| HW 失败就没有画面 | `ModeAuto` 在打开时或运行中遇到 HW 故障会尝试 SW，切换成功会调用 `OnPathChange(PathSW, 原因)`。打开时两条路径都失败会返回 `ErrNoRenderer`；运行中两条路径都失败会调用 `OnPathChange(PathNone, err)` |
 | resize 后旧 IOSurface 不释放 | 每个尺寸用独立的纹理缓存，旧缓存随旧缓冲一起释放；200 次 resize 内存基本不涨 |
 | SW 路径不旋转 | SW 路径设 `video-rotate=no`，按 `demux-rotation` 在 CPU 上旋转（1080p 约 2.7 ms），输出与 HW 一样是正的 |
 | 只用 `glFlush` | 发布前 `glFenceSync` + `glClientWaitSync`（1 秒超时，超时算一次渲染失败） |
 | 每帧在 main 上 `Sync`、渲染线程调 `mpv_get_property` | 没有主线程同步；渲染线程只调 render API、OpenGL、CoreVideo；属性在控制 goroutine 上读 |
-| 打印到 stdout | 只通过 `Options.Logger`（`*slog.Logger`）输出 |
+| 打印到 stdout | 通过 `Options.Logger`（`*slog.Logger`）异步发送日志。队列满或关闭时可能丢弃排队日志，`Close` 无需等待宿主的日志处理器 |
 
-**线程。** 每个 Output 有三个 goroutine：渲染线程（锁定 OS 线程，只做渲染）、控制 goroutine（自带一个 mpv 弱客户端，监听 `video-out-params`、设置属性、执行降级和关闭）、通知 goroutine（调用 `OnFrame`、`OnPathChange`，同一时间只有一个回调，堆积的帧通知会合并）。所有方法都可并发调用；`Close` 可以在回调里调用、可以重复调用。
+**线程。** 每个 Output 有渲染线程（锁定 OS 线程，只做渲染）、控制 goroutine（自带一个 mpv 弱客户端，监听 `video-out-params`、设置属性、执行降级和关闭）和通知 goroutine（串行调用 `OnFrame`、`OnPathChange`，合并堆积的帧通知）。提供 logger 时会另开 goroutine 发送日志。所有方法都可并发调用，`Close` 可以在回调或日志处理器里调用。启动降级的 `OnPathChange` 可能在 `Open` 返回前执行，处理时使用回调参数。
 
 **mpv 属性。** `Open` 设置 `hwdec`（HW 路径 `videotoolbox`，SW 路径 `videotoolbox-copy`，`Options.Hwdec` 可覆盖），SW 路径设置 `video-rotate=no`，`vid` 为 `no` 时设为 `auto`（与第一层相同）。`Close` 恢复 `hwdec` 和 `video-rotate`。
 
