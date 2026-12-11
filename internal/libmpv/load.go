@@ -198,6 +198,8 @@ func bind(lib uintptr, requested os.FileInfo) error {
 		{"mpv_render_context_render", &mpvRenderRender},
 		{"mpv_render_context_free", &mpvRenderFree},
 		{"mpv_free_node_contents", &mpvFreeNodeContents},
+		{"mpv_create_weak_client", &mpvCreateWeakClient},
+		{"mpv_destroy", &mpvDestroy},
 	}
 	symbols := make([]uintptr, len(functions))
 	for i, fn := range functions {
