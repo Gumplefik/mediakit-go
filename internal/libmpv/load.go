@@ -32,9 +32,35 @@ type libraryIdentity struct {
 	file os.FileInfo
 }
 
+// Skipped is a candidate path that was tried and not used.
+type Skipped struct {
+	Path string
+	Err  error
+}
+
+// LoadReport says which library Load bound and which candidates it tried
+// and passed over first, in search order.
+type LoadReport struct {
+	Path    string
+	Skipped []Skipped
+}
+
 var loadedLibrary struct {
 	sync.Mutex
 	identity libraryIdentity
+	report   LoadReport
+}
+
+// Loaded returns the report of the binding. ok is false until Load succeeds.
+func Loaded() (report LoadReport, ok bool) {
+	loadedLibrary.Lock()
+	defer loadedLibrary.Unlock()
+	if loadedLibrary.identity.file == nil {
+		return LoadReport{}, false
+	}
+	r := loadedLibrary.report
+	r.Skipped = append([]Skipped(nil), r.Skipped...)
+	return r, true
 }
 
 // Load binds one libmpv image for the process. Explicit paths are the only
@@ -60,9 +86,10 @@ func Load(paths ...string) error {
 	if len(paths) == 0 {
 		paths = defaultPaths()
 	}
-	bound, err := loadFrom(paths)
+	bound, skipped, err := loadFrom(paths)
 	if err == nil {
 		loadedLibrary.identity = bound
+		loadedLibrary.report = LoadReport{Path: bound.path, Skipped: skipped}
 	}
 	return err
 }
@@ -76,22 +103,26 @@ func defaultPaths() []string {
 			filepath.Join(frameworks, bundledLibName),
 		)
 	}
-	return append(out,
-		"/opt/homebrew/lib/"+libName,
-		"/usr/local/lib/"+libName,
-		"/opt/local/lib/"+libName,
-	)
+	for _, dir := range []string{"/opt/homebrew/lib", "/usr/local/lib", "/opt/local/lib"} {
+		out = append(out, filepath.Join(dir, libName), filepath.Join(dir, bundledLibName))
+	}
+	return out
 }
 
 // loadFrom tries each path in order and binds the first library whose client
-// API major version is 2.
-func loadFrom(paths []string) (libraryIdentity, error) {
+// API major version is 2. It also returns the candidates passed over.
+func loadFrom(paths []string) (libraryIdentity, []Skipped, error) {
+	var skipped []Skipped
 	var errs []error
 	missing := 0
+	skip := func(path string, err error) {
+		skipped = append(skipped, Skipped{Path: path, Err: err})
+		errs = append(errs, err)
+	}
 	for _, p := range paths {
 		path, err := filepath.Abs(p)
 		if err != nil {
-			errs = append(errs, err)
+			skip(p, err)
 			continue
 		}
 		file, err := os.Stat(path)
@@ -99,25 +130,25 @@ func loadFrom(paths []string) (libraryIdentity, error) {
 			if errors.Is(err, os.ErrNotExist) {
 				missing++
 			}
-			errs = append(errs, err)
+			skip(path, err)
 			continue
 		}
 		lib, err := openLibrary(path)
 		if err != nil {
-			errs = append(errs, err)
+			skip(path, err)
 			continue
 		}
 		if err := bind(lib, file); err != nil {
-			errs = append(errs, fmt.Errorf("%s: %w", path, err))
+			skip(path, fmt.Errorf("%s: %w", path, err))
 			closeLibrary(lib)
 			continue
 		}
-		return libraryIdentity{path: path, file: file}, nil
+		return libraryIdentity{path: path, file: file}, skipped, nil
 	}
 	if missing == len(paths) {
-		return libraryIdentity{}, fmt.Errorf("%w: %w: %w", ErrUnavailable, ErrNotFound, errors.Join(errs...))
+		return libraryIdentity{}, nil, fmt.Errorf("%w: %w: %w", ErrUnavailable, ErrNotFound, errors.Join(errs...))
 	}
-	return libraryIdentity{}, fmt.Errorf("%w: %w", ErrUnavailable, errors.Join(errs...))
+	return libraryIdentity{}, nil, fmt.Errorf("%w: %w", ErrUnavailable, errors.Join(errs...))
 }
 
 // bind publishes the function table only after checking the loaded image,

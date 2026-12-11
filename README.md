@@ -125,6 +125,16 @@ controller.Dispose()
 
 4. 用自己的证书签名每个 dylib 和整个 app，再做公证。包里的库没有签名。
 5. `LoadLibMPV()` 不传路径时，会先找 `Frameworks/libmpv.2.dylib`，再找 `Frameworks/libmpv.dylib`（这个包里的文件名），所以不需要额外设置。
+6. 确认用的是 app 自带的库。找不到或加载失败时会自动降级到 Homebrew 或 MacPorts 的库，开发机上看不出问题，到了用户机器上才失败（最常见的原因是忘了第 3 步）。启动时打印加载报告，或在打包测试里断言路径：
+
+   ```go
+   if r, ok := video.LoadedLibMPV(); ok {
+       log.Printf("libmpv: %s", r.Path)
+       for _, s := range r.Skipped {
+           log.Printf("  skipped %s: %v", s.Path, s.Err)
+       }
+   }
+   ```
 
 用 v0.7.3（mpv 0.36.0、FFmpeg 6.0）验证过：本库的测试全部通过，只有一处例外，见下面第 2 条。使用时注意：
 
@@ -164,7 +174,8 @@ controller.Dispose()
 
 | API | 说明 |
 |---|---|
-| `func LoadLibMPV(paths ...string) error` | 加载 libmpv。不传路径时依次尝试 app 的 `Frameworks` 目录（`libmpv.2.dylib`、`libmpv.dylib`）和常见安装位置；传了路径就只试这些路径。进程里只能绑定一份库：已经绑定后，再请求别的文件会报错 |
+| `func LoadLibMPV(paths ...string) error` | 加载 libmpv。不传路径时依次尝试 app 的 `Frameworks` 目录、Homebrew 和 MacPorts 的安装位置，每处先找 `libmpv.2.dylib` 再找 `libmpv.dylib`，不存在或加载失败就试下一个；传了路径就只试这些路径。进程里只能绑定一份库：已经绑定后，再请求别的文件会报错 |
+| `func LoadedLibMPV() (LibMPVLoadReport, bool)` | 返回实际加载的文件（`Path`），以及在它之前试过但没用上的候选和原因（`Skipped`）。加载成功之前 `ok` 为 false |
 | `type MPVHandle = libmpv.Handle` | mpv 句柄的地址。宿主用 `video.MPVHandle(ptr)` 转换 |
 | `func SetExitHandler(f func(code int))` | 替换上游的 `exit(code)`，传 nil 恢复 `os.Exit` |
 

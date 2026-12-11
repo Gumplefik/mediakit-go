@@ -50,7 +50,7 @@ func TestLoadExplicitPathNeverFallsBack(t *testing.T) {
 }
 
 func TestLoadMissingLibrary(t *testing.T) {
-	_, err := loadFrom([]string{"/nonexistent/libmpv.dylib"})
+	_, _, err := loadFrom([]string{"/nonexistent/libmpv.dylib"})
 	if !errors.Is(err, ErrUnavailable) || !errors.Is(err, ErrNotFound) {
 		t.Fatalf("loadFrom missing library = %v, want ErrUnavailable and ErrNotFound", err)
 	}
@@ -63,7 +63,7 @@ func TestLoadUnusableLibraryIsNotMissing(t *testing.T) {
 	if err := os.WriteFile(bogus, []byte("not a library"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	_, err := loadFrom([]string{"/nonexistent/libmpv.dylib", bogus})
+	_, _, err := loadFrom([]string{"/nonexistent/libmpv.dylib", bogus})
 	if !errors.Is(err, ErrUnavailable) || errors.Is(err, ErrNotFound) {
 		t.Fatalf("loadFrom unusable library = %v, want ErrUnavailable without ErrNotFound", err)
 	}
@@ -92,5 +92,67 @@ func TestDefaultPathsSearchBundledNames(t *testing.T) {
 	want := []string{filepath.Join(frameworks, "libmpv.2.dylib"), filepath.Join(frameworks, "libmpv.dylib")}
 	if len(paths) < 2 || paths[0] != want[0] || paths[1] != want[1] {
 		t.Fatalf("defaultPaths()[:2] = %q, want %q", paths, want)
+	}
+	// Each system location is searched under both names too.
+	for _, dir := range []string{"/opt/homebrew/lib", "/usr/local/lib", "/opt/local/lib"} {
+		for _, name := range []string{"libmpv.2.dylib", "libmpv.dylib"} {
+			found := false
+			for _, p := range paths {
+				found = found || p == filepath.Join(dir, name)
+			}
+			if !found {
+				t.Errorf("defaultPaths() lacks %s", filepath.Join(dir, name))
+			}
+		}
+	}
+}
+
+// Loaded reports the bound path and the candidates passed over before it.
+func TestLoadedReportsSkippedCandidates(t *testing.T) {
+	const childEnv = "MEDIAKIT_TEST_LOAD_REPORT"
+	if os.Getenv(childEnv) == "" {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestLoadedReportsSkippedCandidates$", "-test.v")
+		cmd.Env = append(os.Environ(), childEnv+"=1")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("load in a fresh process: %v\n%s", err, out)
+		}
+		t.Logf("%s", out)
+		return
+	}
+
+	if _, ok := Loaded(); ok {
+		t.Fatal("Loaded() ok before any Load")
+	}
+	var real string
+	for _, p := range defaultPaths() {
+		if _, err := os.Stat(p); err == nil {
+			real = p
+			break
+		}
+	}
+	if real == "" {
+		t.Skip("libmpv not installed")
+	}
+	missing := filepath.Join(t.TempDir(), "missing.dylib")
+	bogus := filepath.Join(t.TempDir(), "libmpv.2.dylib")
+	if err := os.WriteFile(bogus, []byte("not a library"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := Load(missing, bogus, real); err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	report, ok := Loaded()
+	if !ok {
+		t.Fatal("Loaded() not ok after Load")
+	}
+	if want, _ := filepath.Abs(real); report.Path != want {
+		t.Errorf("Path = %q, want %q", report.Path, want)
+	}
+	if len(report.Skipped) != 2 || report.Skipped[0].Path != missing || report.Skipped[1].Path != bogus {
+		t.Fatalf("Skipped = %+v, want %q then %q", report.Skipped, missing, bogus)
+	}
+	if !errors.Is(report.Skipped[0].Err, os.ErrNotExist) || report.Skipped[1].Err == nil {
+		t.Errorf("Skipped errors = %v, %v", report.Skipped[0].Err, report.Skipped[1].Err)
 	}
 }
