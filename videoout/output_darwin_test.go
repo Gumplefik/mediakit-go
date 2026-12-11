@@ -2,6 +2,7 @@ package videoout
 
 import (
 	"errors"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -32,7 +33,7 @@ func newOutEnv(t *testing.T) *outEnv {
 }
 
 func (e *outEnv) open(opt Options) error {
-	if opt.Logger == nil {
+	if opt.Logger == nil && os.Getenv("VIDEOOUT_SILENT_CHILD") == "" {
 		opt.Logger = testLogger()
 	}
 	userFrame, userPath := opt.OnFrame, opt.OnPathChange
