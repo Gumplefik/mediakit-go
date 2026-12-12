@@ -7,6 +7,32 @@ import (
 	"github.com/Gumplefik/mediakit-go/internal/libmpv"
 )
 
+func TestSetSizeCoalescesPendingRequests(t *testing.T) {
+	e := newOutEnv(t)
+	defer e.finish()
+	if err := e.open(Options{Mode: ModeSWOnly}); err != nil {
+		t.Fatal(err)
+	}
+	entered, resume := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(resume) })
+	defer release()
+	e.o.post(func() { close(entered); <-resume })
+	awaitSignal(t, entered, "control goroutine")
+	for w := 1; w <= 100; w++ {
+		e.o.SetSize(w, 60)
+	}
+	e.o.cmu.Lock()
+	queued := len(e.o.queue)
+	e.o.cmu.Unlock()
+	if queued != 1 {
+		t.Fatalf("queued %d jobs for one resize burst", queued)
+	}
+	release()
+	e.n.release(e.waitFrame(100, 60))
+	e.o.SetSize(80, 60)
+	e.n.release(e.waitFrame(80, 60))
+}
+
 func TestSizeTracksPublishedFrame(t *testing.T) {
 	e := newOutEnv(t)
 	started, resume := make(chan struct{}), make(chan struct{})

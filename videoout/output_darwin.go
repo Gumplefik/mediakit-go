@@ -72,13 +72,14 @@ type Output struct {
 	cmu    sync.Mutex
 	cLive  bool
 	queue  []func()
-	closed bool
+	closed atomic.Bool
 
-	smu  sync.Mutex
-	path Path
-	err  error
-	fixW int
-	fixH int
+	smu           sync.Mutex
+	path          Path
+	err           error
+	fixW          int
+	fixH          int
+	resizePending bool
 
 	notifier
 	closeOnce sync.Once
@@ -243,6 +244,13 @@ func (o *Output) renderLoop(done chan struct{}) {
 
 // renderFrame renders if mpv has a frame, or if retry fired.
 func (o *Output) renderFrame() {
+	if hw, ok := o.r.(*hwRenderer); ok {
+		if err := hw.makeCurrent(); err != nil {
+			o.renderResult(err)
+			return
+		}
+		defer hw.nat.setCurrentContext(0)
+	}
 	newFrame, err := o.r.update()
 	if err == nil {
 		if !newFrame && (o.waitFrame || !o.force) {
@@ -257,13 +265,18 @@ func (o *Output) renderFrame() {
 			}
 		}
 	}
-	// A real draw or an update error supersedes the old retry. An empty
-	// wake returned above and left it armed.
+	o.renderResult(err)
+}
+
+// Only a draw or an error supersedes an armed retry. Empty wakes leave it alone.
+func (o *Output) renderResult(err error) {
 	o.retry = nil
 	switch {
 	case err == nil:
 		o.fails = 0
 		o.notifyFrame()
+	case errors.Is(err, ErrClosed):
+		return
 	case errors.Is(err, errBusy):
 		o.retry = time.After(retryDelay)
 	default:
@@ -334,6 +347,7 @@ func (o *Output) createRenderer(p Path) error {
 	case PathHW:
 		var r *hwRenderer
 		if r, err = newHW(o.nat, o.log, o.frames, o.c, o.opt.GPURegistryID, o.update); err == nil {
+			r.closing = &o.closed
 			o.r = r
 		}
 	case PathSW:
@@ -448,7 +462,7 @@ func (o *Output) controlLoop() {
 		o.cmu.Lock()
 		q := o.queue
 		o.queue = nil
-		stop := o.closed
+		stop := o.closed.Load()
 		o.cmu.Unlock()
 		for _, f := range q {
 			f()
@@ -644,18 +658,26 @@ func (o *Output) Frames() uint64 { return o.frames.count() }
 func (o *Output) SetSize(w, h int) {
 	o.smu.Lock()
 	o.fixW, o.fixH = max(w, 0), max(h, 0)
+	if o.resizePending {
+		o.smu.Unlock()
+		return
+	}
+	o.resizePending = true
 	o.smu.Unlock()
-	o.post(o.applySize)
+	o.post(func() {
+		// Allow another request while this resize is in progress.
+		o.smu.Lock()
+		o.resizePending = false
+		o.smu.Unlock()
+		o.applySize()
+	})
 }
 
 // SetGPU moves the HW path to the GPU with this IORegistry ID (Metal's
 // MTLDevice.registryID), for example when the window moves to a display on
 // another GPU. It does nothing on the SW path.
 func (o *Output) SetGPU(registryID uint64) error {
-	o.cmu.Lock()
-	closed := o.closed
-	o.cmu.Unlock()
-	if closed {
+	if o.closed.Load() {
 		return ErrClosed
 	}
 	err := ErrClosed
@@ -678,7 +700,7 @@ func (o *Output) SetGPU(registryID uint64) error {
 func (o *Output) Close() error {
 	o.closeOnce.Do(func() {
 		o.cmu.Lock()
-		o.closed = true
+		o.closed.Store(true)
 		live := o.cLive
 		if live {
 			o.c.Wakeup()

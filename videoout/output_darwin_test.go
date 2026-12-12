@@ -660,3 +660,57 @@ func TestOutputResizeFailure(t *testing.T) {
 	}
 	e.finish()
 }
+
+func TestHWFrameContextScope(t *testing.T) {
+	e := newHWEnv(t)
+	if err := e.create(0); err != nil {
+		t.Fatal(err)
+	}
+	defer e.finish()
+	e.th.do(func() {
+		o := &Output{r: e.r, log: testLogger()}
+		bind := e.n.setCurrentContext
+		var calls []uintptr
+		e.n.setCurrentContext = func(ctx uintptr) int32 {
+			calls = append(calls, ctx)
+			return bind(ctx)
+		}
+		var flags uint64
+		e.n.renderUpdate = func(libmpv.RenderContext) uint64 {
+			if cgl.GetCurrentContext() != e.r.ctx {
+				t.Error("update on wrong context")
+			}
+			return flags
+		}
+		draws := 0
+		draw := e.n.renderRender
+		e.n.renderRender = func(ctx libmpv.RenderContext, params []libmpv.RenderParam) int32 {
+			draws++
+			if cgl.GetCurrentContext() != e.r.ctx {
+				t.Error("render on wrong context")
+			}
+			return draw(ctx, params)
+		}
+		check := func(stage string, want int) {
+			calls = nil
+			draws = 0
+			o.renderFrame()
+			if len(calls) != 2 || calls[0] != e.r.ctx || calls[1] != 0 || cgl.GetCurrentContext() != 0 || draws != want {
+				t.Errorf("%s: bindings %v, draws %d, want one pair and %d draws", stage, calls, draws, want)
+			}
+		}
+		check("empty", 0)
+		flags = libmpv.UpdateFrame
+		check("skip", 1)
+		if err := e.r.resize(64, 48, 0); err != nil {
+			t.Error(err)
+			return
+		}
+		check("draw", 1)
+		e.l.failOn("renderRender:opengl", e.l.count("renderRender:opengl")+1, 1)
+		check("failure", 1)
+		if o.fails != 1 || o.retry == nil {
+			t.Error("render error did not arm a retry")
+		}
+	})
+}

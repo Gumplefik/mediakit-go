@@ -176,7 +176,7 @@ func (l *ledger) instrument(base *natives) *natives {
 	n.deleteSync = func(s uintptr) { l.add("sync", s, -1); base.deleteSync(s) }
 	n.clientWaitSync = func(s uintptr, timeout uint64) uint32 {
 		if l.call("clientWaitSync") {
-			return cgl.TIMEOUT_EXPIRED
+			return cgl.WAIT_FAILED
 		}
 		return base.clientWaitSync(s, timeout)
 	}

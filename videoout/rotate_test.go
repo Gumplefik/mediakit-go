@@ -5,14 +5,24 @@ import (
 	"unsafe"
 )
 
+func TestOpaqueInPlace(t *testing.T) {
+	pixels := []uint32{1, 2, 3, 0, 4, 5, 6, 0}
+	base := unsafe.Pointer(&pixels[0])
+	rotateBGRA(base, 16, base, 16, 3, 2, 0)
+	want := [8]uint32{0xff000001, 0xff000002, 0xff000003, 0, 0xff000004, 0xff000005, 0xff000006, 0}
+	if [8]uint32(pixels) != want {
+		t.Fatalf("in-place BGRA = %#x, want %#x", pixels, want)
+	}
+}
+
 func TestRotateBGRA(t *testing.T) {
-	for _, sz := range [][2]int{{1, 1}, {2, 3}, {5, 4}, {33, 70}, {64, 48}} {
+	for _, sz := range [][2]int{{1, 1}, {2, 3}, {5, 4}, {31, 32}, {32, 33}, {33, 70}, {65, 67}, {64, 48}} {
 		w, h := sz[0], sz[1]
 		const pad = 3 // stride padding, in pixels
 		src := make([]uint32, (w+pad)*h)
 		for y := 0; y < h; y++ {
 			for x := 0; x < w; x++ {
-				src[y*(w+pad)+x] = uint32(y<<16 | x)
+				src[y*(w+pad)+x] = uint32(y<<16|x) | uint32(x+y)<<24
 			}
 		}
 		for _, deg := range []int{0, 90, 180, 270} {

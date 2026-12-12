@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"log/slog"
 	"runtime"
+	"sync/atomic"
+	"time"
 	"unsafe"
 
 	"github.com/Gumplefik/mediakit-go/internal/cgl"
@@ -11,7 +13,8 @@ import (
 )
 
 // fenceTimeout bounds the wait for the GPU to finish a frame.
-const fenceTimeout = 1_000_000_000 // 1 s, in nanoseconds
+const fenceTimeout = time.Second
+const fencePollInterval = time.Millisecond
 
 // hwPixelFormatAttributes are layer 1's (OpenGLHelpers.swift, from mpv):
 // AllowOfflineRenderers and SupportsAutomaticGraphicsSwitching keep a
@@ -43,9 +46,10 @@ type hwBuffer struct {
 // TextureHW with every failure returned, the texture cache replaced on
 // resize, a fence before a frame is published, and a choice of GPU.
 type hwRenderer struct {
-	nat    *natives
-	log    *slog.Logger
-	frames *frames
+	nat     *natives
+	log     *slog.Logger
+	frames  *frames
+	closing *atomic.Bool
 
 	pix, ctx, cache uintptr
 	mpv             libmpv.RenderContext
@@ -128,11 +132,8 @@ func (r *hwRenderer) makeCurrent() error {
 	return nil
 }
 
+// update, render and skip share the context bound by Output.renderFrame.
 func (r *hwRenderer) update() (bool, error) {
-	if err := r.makeCurrent(); err != nil {
-		return false, err
-	}
-	defer r.nat.setCurrentContext(0)
 	return r.nat.renderUpdate(r.mpv)&libmpv.UpdateFrame != 0, nil
 }
 
@@ -294,10 +295,6 @@ func (r *hwRenderer) render() error {
 		return errBusy
 	}
 	n := r.nat
-	if err := r.makeCurrent(); err != nil {
-		return err
-	}
-	defer n.setCurrentContext(0)
 	if err := r.checkRenderer(); err != nil {
 		return err
 	}
@@ -323,24 +320,41 @@ func (r *hwRenderer) render() error {
 	if sync == 0 {
 		return fmt.Errorf("glFenceSync failed")
 	}
-	status := n.clientWaitSync(sync, fenceTimeout)
-	n.deleteSync(sync)
-	if status != cgl.ALREADY_SIGNALED && status != cgl.CONDITION_SATISFIED {
-		return fmt.Errorf("waiting for the GPU to finish a frame: %#x", status)
+	if err := r.waitFence(sync); err != nil {
+		return err
 	}
 	r.frames.publish(b.pb, r.w, r.h)
 	return nil
 }
 
-// pick returns the next buffer nobody else holds, or nil.
-func (r *hwRenderer) skip() error {
-	if err := r.makeCurrent(); err != nil {
-		return err
+// A blocking glClientWaitSync can spin on macOS. Submit once, then
+// yield between nonblocking checks. Only a signaled fence permits publication.
+func (r *hwRenderer) waitFence(sync uintptr) error {
+	n := r.nat
+	defer n.deleteSync(sync)
+	deadline := time.Now().Add(fenceTimeout)
+	n.flush()
+	for time.Now().Before(deadline) {
+		if r.closing != nil && r.closing.Load() {
+			return ErrClosed
+		}
+		switch status := n.clientWaitSync(sync, 0); status {
+		case cgl.ALREADY_SIGNALED, cgl.CONDITION_SATISFIED:
+			return nil
+		case cgl.TIMEOUT_EXPIRED:
+			time.Sleep(min(fencePollInterval, time.Until(deadline)))
+		default:
+			return fmt.Errorf("waiting for the GPU to finish a frame: %#x", status)
+		}
 	}
-	defer r.nat.setCurrentContext(0)
+	return fmt.Errorf("GPU fence timed out after %s", fenceTimeout)
+}
+
+func (r *hwRenderer) skip() error {
 	return skipFrame(r.nat, r.mpv, "opengl")
 }
 
+// pick returns the next buffer nobody else holds, or nil.
 func (r *hwRenderer) pick() *hwBuffer {
 	for i := range r.bufs {
 		b := r.bufs[(r.next+i)%len(r.bufs)]

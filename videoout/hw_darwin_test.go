@@ -34,6 +34,15 @@ func (e *hwEnv) create(gpu uint64) (err error) {
 	return err
 }
 
+// draw supplies the context normally bound by Output.renderFrame.
+func (e *hwEnv) draw() error {
+	if err := e.r.makeCurrent(); err != nil {
+		return err
+	}
+	defer e.n.setCurrentContext(0)
+	return e.r.render()
+}
+
 // renderFrame renders until a frame is published (mpv needs a moment after
 // loading) and returns the published pixel buffer, +1 retained.
 func (e *hwEnv) renderFrame(w, h int) uintptr {
@@ -45,7 +54,7 @@ func (e *hwEnv) renderFrame(w, h int) uintptr {
 	}
 	before := e.fr.count()
 	waitFor(e.t, "a frame", func() bool {
-		e.th.do(func() { err = e.r.render() })
+		e.th.do(func() { err = e.draw() })
 		if err != nil && !errors.Is(err, errBusy) {
 			e.t.Fatal(err)
 		}
@@ -161,14 +170,14 @@ func TestHWRenderFailures(t *testing.T) {
 			e.l.failOn(op, e.l.count(op)+1, 1)
 			before := e.fr.count()
 			var err error
-			e.th.do(func() { err = e.r.render() })
+			e.th.do(func() { err = e.draw() })
 			if err == nil || errors.Is(err, errBusy) {
 				t.Fatalf("render = %v, want a failure", err)
 			}
 			if e.fr.count() != before {
 				t.Error("a failed frame was published")
 			}
-			e.th.do(func() { err = e.r.render() })
+			e.th.do(func() { err = e.draw() })
 			if err != nil {
 				t.Fatalf("render after the failure: %v", err)
 			}
@@ -189,21 +198,21 @@ func TestHWBusy(t *testing.T) {
 	held = append(held, e.renderFrame(64, 48))
 	for len(held) < buffersPerSize {
 		var err error
-		e.th.do(func() { err = e.r.render() })
+		e.th.do(func() { err = e.draw() })
 		if err != nil {
 			t.Fatal(err)
 		}
 		held = append(held, e.fr.copy())
 	}
 	var err error
-	e.th.do(func() { err = e.r.render() })
+	e.th.do(func() { err = e.draw() })
 	if !errors.Is(err, errBusy) {
 		t.Fatalf("render with all buffers held = %v, want errBusy", err)
 	}
 	for _, pb := range held {
 		e.n.release(pb)
 	}
-	e.th.do(func() { err = e.r.render() })
+	e.th.do(func() { err = e.draw() })
 	if err != nil {
 		t.Fatalf("render after release: %v", err)
 	}

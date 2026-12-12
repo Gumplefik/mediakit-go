@@ -187,7 +187,7 @@ func realNatives() *natives {
 		flush:                  cgl.Flush,
 		fenceSync:              func() uintptr { return cgl.FenceSync(cgl.SYNC_GPU_COMMANDS_COMPLETE, 0) },
 		clientWaitSync: func(sync uintptr, timeout uint64) uint32 {
-			return cgl.ClientWaitSync(sync, cgl.SYNC_FLUSH_COMMANDS_BIT, timeout)
+			return cgl.ClientWaitSync(sync, 0, timeout)
 		},
 		deleteSync: cgl.DeleteSync,
 
