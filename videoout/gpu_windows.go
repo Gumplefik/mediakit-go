@@ -64,7 +64,21 @@ func (o *Output) switchGPU(luid uint64) error {
 // Only the current hardware pool may trigger fallback. The call queues
 // work and never waits on the rendering thread.
 func (o *Output) ReportFrameError(id uint64, cause error) {
-	if cause == nil || id == 0 || o.closed.Load() {
+	if cause != nil {
+		o.forCurrentFrame(id, func() { o.pathFailed(PathHW, fmt.Errorf("shared frame %d: %w", id, cause)) })
+	}
+}
+
+// ReportAdapter queues a switch for a mismatched consumer device.
+// Reports from retired pools cannot override a later switch.
+func (o *Output) ReportAdapter(id, luid uint64) {
+	if luid != 0 {
+		o.forCurrentFrame(id, func() { o.switchGPU(luid) })
+	}
+}
+
+func (o *Output) forCurrentFrame(id uint64, apply func()) {
+	if id == 0 || o.closed.Load() {
 		return
 	}
 	o.post(func() {
@@ -83,7 +97,7 @@ func (o *Output) ReportFrameError(id uint64, cause error) {
 			}
 		})
 		if current {
-			o.pathFailed(PathHW, fmt.Errorf("shared frame %d: %w", id, cause))
+			apply()
 		}
 	})
 }
