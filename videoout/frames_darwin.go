@@ -1,7 +1,6 @@
 package videoout
 
 import (
-	"errors"
 	"fmt"
 	"sync"
 	"unsafe"
@@ -69,46 +68,10 @@ func (f *frames) clear() {
 	}
 }
 
-// errBusy: every buffer is still published or held by a consumer, so the
-// frame is skipped. It is not a render failure.
-var errBusy = errors.New("videoout: all buffers in use")
-
-// errUnsized: the renderer has no buffers yet, as the video's size is not
-// known. mpv often publishes the size only after its video output has
-// handed over the first frame, and it waits up to 0.2 s for each frame to
-// be rendered: so the frame is skipped (renderer.skip) rather than left
-// waiting.
-var errUnsized = errors.New("videoout: no buffers yet")
-
-// buffersPerSize is how many pixel buffers a renderer draws into in turn:
-// one published, one a consumer may still hold, one to draw.
-const buffersPerSize = 3
-
 // free reports whether nobody but the renderer holds pb: base is pb's
 // retain count right after the renderer made it.
 func free(nat *natives, pb uintptr, base int) bool {
 	return nat.retainCount(pb) <= base
-}
-
-// renderer is one path's renderer. Every method runs on the render thread.
-type renderer interface {
-	path() Path
-	// update checks whether mpv has a new frame to draw.
-	update() (bool, error)
-	// resize makes buffers of w x h, the displayed size; rot is the
-	// clockwise rotation the SW path applies itself (the HW path's OpenGL
-	// renderer rotates and gets 0).
-	resize(w, h, rot int) error
-	// render draws the current video frame into a free buffer and
-	// publishes it. errBusy skips a frame and errUnsized asks for skip; any
-	// other error is a failure.
-	render() error
-	// skip has mpv take the current frame without drawing it.
-	skip() error
-	// setGPU moves rendering to the GPU with this registry ID (HW only).
-	setGPU(registryID uint64) error
-	// close releases everything; the renderer is not used afterwards.
-	close()
 }
 
 // skipFrame has mpv take its current frame without drawing it
@@ -125,3 +88,5 @@ func skipFrame(nat *natives, r libmpv.RenderContext, api string) error {
 	}
 	return nil
 }
+
+func newFrames(nat *natives) *frames { return &frames{nat: nat} }

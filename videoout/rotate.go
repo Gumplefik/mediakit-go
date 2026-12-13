@@ -7,7 +7,7 @@ import (
 
 // rotateBGRA copies a w x h BGR0 picture into opaque BGRA, rotated clockwise
 // by deg (0, 90, 180 or 270). dst is h x w for 90 and 270. It copies in tiles
-// to stay in cache. The supported macOS architectures are little-endian.
+// to stay in cache. The supported architectures are little-endian.
 func rotateBGRA(dst unsafe.Pointer, dstStride int, src unsafe.Pointer, srcStride, w, h, deg int) {
 	px := func(base unsafe.Pointer, stride, x, y int) *uint32 {
 		return (*uint32)(unsafe.Add(base, y*stride+x*4))

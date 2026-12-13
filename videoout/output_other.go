@@ -1,11 +1,11 @@
-//go:build !darwin
+//go:build !darwin && !windows
 
 package videoout
 
 import "github.com/Gumplefik/mediakit-go/video"
 
 // Output renders an mpv player's video into native frames. It is
-// implemented on macOS only; elsewhere Open returns ErrUnsupported.
+// implemented on macOS and Windows; elsewhere Open returns ErrUnsupported.
 type Output struct{}
 
 // Open returns ErrUnsupported on this platform.
