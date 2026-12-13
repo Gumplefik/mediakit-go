@@ -1,5 +1,5 @@
 // Package libmpv binds the libmpv client API and its software render API at
-// run time through purego. It needs no cgo; the library is opened with dlopen.
+// run time through purego. It needs no cgo; it uses dlopen or LoadLibraryExW.
 package libmpv
 
 import (
@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 
 	"github.com/ebitengine/purego"
@@ -95,6 +96,13 @@ func Load(paths ...string) error {
 }
 
 func defaultPaths() []string {
+	if runtime.GOOS == "windows" {
+		exe, err := os.Executable()
+		if err != nil {
+			return nil
+		}
+		return []string{filepath.Join(filepath.Dir(exe), "libmpv-2.dll")}
+	}
 	var out []string
 	if exe, err := os.Executable(); err == nil {
 		frameworks := filepath.Join(filepath.Dir(exe), "..", "Frameworks")

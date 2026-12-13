@@ -72,10 +72,11 @@ func (r RenderContext) SetUpdateFunc(f func()) {
 	}
 	// purego callbacks are never freed, so a single one serves all contexts.
 	updateCbOnce.Do(func() {
-		updateCb = purego.NewCallback(func(cx uintptr) {
+		updateCb = purego.NewCallback(func(cx uintptr) uintptr {
 			if f, ok := updateFuncs.Load(RenderContext(cx)); ok {
 				f.(func())()
 			}
+			return 0 // Windows callbacks require a uintptr result.
 		})
 	})
 	updateFuncs.Store(r, f)

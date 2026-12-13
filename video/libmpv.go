@@ -7,7 +7,8 @@ import "github.com/Gumplefik/mediakit-go/internal/libmpv"
 type MPVHandle = libmpv.Handle
 
 // LoadLibMPV loads the bindings used by video. Call it before passing an
-// initialized host-owned MPVHandle to this package. With no paths, it searches
+// initialized host-owned MPVHandle to this package. With no paths on Windows, it looks for
+// libmpv-2.dll beside the executable. On macOS it searches
 // the app's Frameworks directory and then the Homebrew and MacPorts
 // locations, each under libmpv.2.dylib and then libmpv.dylib (the name
 // media_kit's prebuilt packages use). A candidate that is missing or fails

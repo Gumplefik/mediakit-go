@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -89,6 +90,12 @@ func TestDefaultPathsSearchBundledNames(t *testing.T) {
 	}
 	frameworks := filepath.Join(filepath.Dir(exe), "..", "Frameworks")
 	paths := defaultPaths()
+	if runtime.GOOS == "windows" {
+		if len(paths) != 1 || paths[0] != filepath.Join(filepath.Dir(exe), "libmpv-2.dll") {
+			t.Fatal(paths)
+		}
+		return
+	}
 	want := []string{filepath.Join(frameworks, "libmpv.2.dylib"), filepath.Join(frameworks, "libmpv.dylib")}
 	if len(paths) < 2 || paths[0] != want[0] || paths[1] != want[1] {
 		t.Fatalf("defaultPaths()[:2] = %q, want %q", paths, want)
