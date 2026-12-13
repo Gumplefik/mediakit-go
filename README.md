@@ -1,15 +1,102 @@
 # mediakit-go
 
-把 [media_kit](https://github.com/media-kit/media-kit)（`media_kit_video`，提交 `16ea556`）的原生视频渲染核心忠实移植到 Go。它的作用是：把 libmpv 解出的画面渲染成 macOS 的 `CVPixelBuffer`（背后是 IOSurface），交给宿主去显示。类名、步骤、参数和调用顺序都跟上游一致。
+把 [media_kit](https://github.com/media-kit/media-kit)（`media_kit_video`，提交 `16ea556`）的原生视频渲染核心忠实移植到 Go。它把 libmpv 解出的画面交给宿主显示。macOS 输出 IOSurface 支持的 `CVPixelBuffer`，Windows 输出 D3D11 共享纹理或软件像素。
 
-- **平台：** macOS，硬件路径和软件路径都已完成。Windows 和 Linux 目前只有空实现。
+- **平台：** macOS，硬件路径和软件路径都已完成。Windows 两层的 ANGLE/D3D11 和软件输出已通过 Windows amd64 实机播放测试。Linux 仍为空实现。
 - **依赖：** 运行时需要 libmpv（API 主版本 2），通过 [purego](https://github.com/ebitengine/purego) 加载，不需要 cgo。
-- **范围：** 只移植 media_kit 的视频渲染部分，行为与上游保持一致，上游已知的问题也原样保留。
-- **第二层 `videoout`：** 在同样的渲染做法上修掉这些已知问题（关闭顺序、`exit(1)`、HW→SW 自动降级、IOSurface 泄漏、SW 旋转、fence、日志）。**应用接入请用 `videoout`**，`video` 保留为与上游逐行对照的移植。见[第二层：videoout](#第二层videoout)。
+- **范围：** 只移植 media_kit 的视频渲染部分，第一层沿用上游的渲染流程，平台差异见下文。
+- **第二层 `videoout`：** 在同样的渲染做法上修掉这些已知问题（关闭顺序、`exit(1)`、HW→SW 自动降级、IOSurface 泄漏、SW 旋转、fence、日志）。**macOS 和 Windows 应用接入请用 `videoout`**，`video` 保留为与上游逐行对照的移植。见[第二层：videoout](#第二层videoout)。
 
 ```go
 import "github.com/Gumplefik/mediakit-go/video"    // 第一层：忠实移植
 import "github.com/Gumplefik/mediakit-go/videoout" // 第二层：可靠的渲染输出
+```
+
+## Windows 第二层 videoout
+
+目标为 64 位 Windows 10 及以上。使用与宿主相同的 libmpv DLL。在 mpv 初始化后、加载视频前调用 `videoout.Open`，播放器设置 `vo=libmpv`。下面的 `markNeedsRedraw` 由宿主提供，用来通知绘制线程。
+
+```go
+if err := video.LoadLibMPV(libmpvPath); err != nil {
+    return err
+}
+out, err := videoout.Open(handle, videoout.Options{
+    OnFrame: markNeedsRedraw,
+})
+if err != nil {
+    return err
+}
+defer out.Close()
+```
+
+在每次绘制时调用以下函数。如果宿主异步使用帧，需要把 `Release` 延后到最后一次读取完成。
+
+```go
+func draw(out *videoout.Output, consume func(*videoout.WindowsFrame)) {
+    f := out.AcquireFrame()
+    if f == nil {
+        return
+    }
+    defer f.Release()
+    consume(f)
+}
+```
+
+- **硬件帧**的 `Handle` 为借用的 NT 句柄。使用同一适配器上的 `ID3D11Device1::OpenSharedResource1` 打开 BGRA8 纹理，以 `f.ID` 缓存资源。读取前调用 `IDXGIKeyedMutex::AcquireSync(0, timeout)`，仅在返回 S_OK 时读取，提交绘制后 `ReleaseSync(0)`。释放宿主的 COM 引用，勿调用 `CloseHandle`。参考[独立读取端测试代码](internal/testutil/d3d_windows.go)。
+- **软件帧**的 `Handle == 0`，`BGRA` 是只读、不透明像素，每行 `4 * Width` 字节。尺寸和旋转已经应用。按帧检查 `Handle`，切换路径时可能仍持有旧帧。
+- **帧寿命**由 `Release` 控制，跨尺寸变化、回退和关闭仍然有效。每个尺寸有三个缓冲区。全部被占用时渲染器稍后重试。重复释放同一次获取的帧是安全的。尺寸上限为单边 16384 且总像素不超过 8192×4320，避免分配过大的三缓冲区。
+- **回退**使用默认的 `ModeAuto`。初始化失败或连续三次绘制失败会尝试软件渲染。可用 `ModeHWOnly` 或 `ModeSWOnly` 强制路径。Windows 默认 hwdec 分别为 `auto-safe` 和 `auto-copy`，渲染路径不代表实际解码器。显卡选择见下文。
+- **实机测试**可复用下方第一层测试目录及 DLL。将构建命令改为 `go test -c -o $test ./videoout`，缺少 ANGLE 的独立测试改用 `-test.run=^TestWindowsMissingANGLE$`。硬件测试会在独立设备上读取纹理，检查像素、方向、尺寸变化、帧寿命、回退及关闭。
+
+### Windows 双显卡与自动降级
+
+[双显卡实测、性能数据及复测步骤](docs/2026-12-14-windows-videoout.md)
+
+用 `videoout.Adapters()` 枚举硬件显卡。Windows 的 `Options.GPURegistryID` 接受窗口 D3D11 设备的 DXGI 适配器 LUID（高低 32 位合并为 uint64）。零表示默认设备。不要持久化 LUID，它可能随系统重启变化。消费端显式选卡时使用 DXGI 1.1 或以上的工厂。
+
+当窗口实际使用的 D3D11 设备改变时，宿主调用 `out.SetGPU(luid)`。仅移动窗口而设备未变时无需调用。该调用同步重建渲染器，可从应用工作线程调用。请勿在持有键控互斥锁时切换。返回后检查 `out.Path()`，等待下一次 `OnFrame` 再读取新图像。旧帧在 `Release` 前仍可供原设备使用，无需跨显卡打开。两卡间切换时视频轨会短暂分离，可能有短暂画面停顿。
+
+- 硬件帧的 `AdapterLUID` 是实际输出设备。软件帧为 0。切换影响渲染器，解码设备由 mpv 管理。
+- 默认模式下，指定的显卡不存在或初始化失败时会自动转为 BGRA 软件帧，`SetGPU` 在回退成功时返回 nil。后续显式调用 `SetGPU` 会再次尝试硬件。恢复成功时通知 `OnPathChange(PathHW, nil)`。同一路径内的显卡切换看新帧的 `AdapterLUID`。
+- 如果宿主无法打开当前 NT 纹理，请调用 `out.ReportFrameError(f.ID, err)`。库无法直接看到宿主的 D3D11 调用结果。该方法异步处理，忽略已淘汰的纹理池。请勿上报临时互斥锁超时。强制硬件模式不会转为软件，强制软件模式忽略切换。
+- 频繁调整尺寸时，最多缓存两组旧尺寸的共享纹理，缓存的像素数据总量上限为 32 MiB。持有中的帧在归还前不会被改写。显卡变更时不复用旧设备的缓存。
+- 用 `MEDIAKIT_STRESS_CLIP` 指定本地视频的绝对路径，运行 `videoout.test.exe '-test.run=^TestWindowsDualStress$' '-test.v' '-test.timeout=180s'` 可在两张硬件显卡上执行双播放器、24 次切换压力测试。需按上文配置 `MEDIAKIT_MPV_DLL` 及 ANGLE。常规测试未设置该环境变量时跳过此项。
+
+## Windows 第一层（实验性）
+
+目标为 64 位 Windows 10 及以上。使用 `video.NewVideoOutputManager`，在宿主的 Dispatcher 上注册纹理。后续章节中的 CoreVideo、Metal 和分发说明适用于 macOS。
+
+- 使用 `video.LoadLibMPV` 显式指定宿主使用的 DLL，默认查找应用目录的 `libmpv-2.dll`。启用硬件渲染时将同架构、配套的 ANGLE `libEGL.dll` 和 `libGLESv2.dll` 放在可执行文件旁。
+- 收到 `TextureFrameAvailable` 后，在注册的 `*video.WindowsTexture` 上调用 `ReadFrame`。帧只在回调期间有效，回调内不要重入管理器。退役的纹理返回 false。Windows 上 `CopyPixelBuffer` 始终返回 0。
+- 硬件帧的 `Handle` 是传统 DXGI 共享句柄，在同一适配器上用 `ID3D11Device::OpenSharedResource` 打开。宿主负责释放自己打开的 COM 对象，不要对借用的句柄调用 `CloseHandle`。该接口与 MyGo 当前使用的 NT 句柄协议不同。
+- 初始化 ANGLE 或 mpv OpenGL 上下文失败时回退到软件渲染。软件帧提供 `RGB0`，每行 `4 * Width` 字节，最大 1920×1080。与上游有两处差异，步长使用指针宽度，自动缩放用浮点比例避免竖屏宽度被截断为零。
+- 先在 Dispatcher 上调用 `Dispose`，再销毁 mpv 句柄。运行时设备丢失恢复尚未实现。
+
+Windows 实机测试时，在仓库根目录运行以下 PowerShell 命令。将 libmpv 和配套的 ANGLE 运行库放入 `$env:TEMP\mediakit-test`，测试程序也构建到该目录。测试使用独立 D3D11 设备打开共享纹理并回读中心像素，检查 64×48 → 96×72 → 64×48 三个阶段的红绿蓝顺序。默认要求硬件路径成功。
+
+实测使用[上游 CMake 指定的依赖](https://github.com/media-kit/media-kit/blob/16ea5564266ae7e6a53df62c6cff4ba69e9288d9/libs/windows/media_kit_libs_windows_video/windows/CMakeLists.txt)，包括 libmpv x86_64 20241021 和 ANGLE v1.0.1。测试目录除上述三个 DLL 外还包含 `libc++.dll`、`zlib.dll` 和 `d3dcompiler_47.dll`。
+
+```powershell
+$dir = Join-Path $env:TEMP 'mediakit-test'
+New-Item -ItemType Directory -Force $dir | Out-Null
+$env:MEDIAKIT_MPV_DLL = Join-Path $dir 'libmpv-2.dll'
+$test = Join-Path $dir 'video.test.exe'
+go test -c -o $test ./video
+if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
+& $test '-test.v' '-test.run=^TestWindows' '-test.timeout=60s'
+if ($LASTEXITCODE -ne 0) { throw 'Playback failed' }
+
+# 使用独立目录验证缺少 ANGLE 时能否回退，保留原 DLL。
+$sw = New-Item -ItemType Directory -Path (Join-Path $dir ([guid]::NewGuid().ToString()))
+Copy-Item $test $sw.FullName
+$previous = $env:MEDIAKIT_TEST_NO_ANGLE
+try {
+    $env:MEDIAKIT_TEST_NO_ANGLE = '1'
+    & (Join-Path $sw.FullName 'video.test.exe') '-test.v' '-test.run=^TestWindowsPlayback$/ANGLE' '-test.timeout=30s'
+    if ($LASTEXITCODE -ne 0) { throw 'Fallback failed' }
+} finally {
+    $env:MEDIAKIT_TEST_NO_ANGLE = $previous
+}
 ```
 
 ## 目录
@@ -29,6 +116,8 @@ import "github.com/Gumplefik/mediakit-go/videoout" // 第二层：可靠的渲�
 - [许可证](#许可证)
 
 ## 第二层：videoout
+
+以下示例使用 macOS 的 Metal 和 CoreVideo。Windows 接入见 [Windows 第二层 videoout](#windows-第二层-videoout)。
 
 `videoout.Output` 把宿主的 mpv 播放器的画面渲染成 `CVPixelBuffer`（32BGRA，IOSurface 支持），和第一层做法相同，但不再保留 media_kit 的问题。它不改 `video/`，不需要宿主的主线程 Dispatcher。
 
@@ -122,7 +211,7 @@ if pb := out.CopyPixelBuffer(); pb != 0 {
 | 原生全屏 | ✅ | ❌ 由宿主的窗口自行处理 |
 | Flutter 组件、播放控件、字幕样式 | ✅ | ❌ 界面由宿主自行实现 |
 | 播放器本身（Player、音频、播放列表） | ✅ `media_kit` 包 | ❌ 宿主自己用 libmpv |
-| iOS、Windows、Linux、Android、Web | ✅ | ❌ Windows 和 Linux 只有空实现 |
+| iOS、Windows、Linux、Android、Web | ✅ | Windows 两层已移植，其他平台未实现 |
 
 ## 快速上手
 
@@ -308,7 +397,7 @@ controller.Dispose()
 - `CreateNativeVideoController` 是阻塞调用。
 - 控制器没有尺寸和 ID 的监听接口，需要通过 `ResizeFunc` 自行获取通知。
 - 尺寸超出 int32 时，Go 会静默溢出，而 Swift 会崩溃（代码中已用 `port:` 注释标出）。
-- Windows 和 Linux 只有空实现。
+- Windows 第二层要求支持 EGL_ANGLE_device_creation_d3d11 的 ANGLE 才能输出硬件帧。Linux 只有空实现。
 
 与上游的每一处偏离都在代码里用 `// port:` 注释标出。
 
