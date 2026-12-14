@@ -631,6 +631,9 @@ func (o *Output) replaceRenderer(target Path, cause error) error {
 			o.fail(fmt.Errorf("%w: reattaching video: %w", ErrNoRenderer, errors.Join(cause, err)))
 			return o.Err()
 		}
+		if runtime.GOOS == "windows" {
+			o.resyncPausedAudio()
+		}
 	}
 
 	mark("attached")
@@ -640,6 +643,27 @@ func (o *Output) replaceRenderer(target Path, cause error) error {
 	}
 	o.activateRenderer()
 	return nil
+}
+
+// A video-only track change leaves the paused audio queue at its old
+// clock. Ask mpv to align both tracks at the current position before
+// resuming. A relative seek avoids restoring a stale pre-switch position.
+func (o *Output) resyncPausedAudio() {
+	if paused, _ := o.c.GetFlag("pause"); !paused {
+		return
+	}
+	if aid, err := o.c.GetInt64("aid"); err != nil || aid <= 0 {
+		return
+	}
+	if seekable, _ := o.c.GetFlag("seekable"); !seekable {
+		return
+	}
+	if eof, err := o.c.GetFlag("eof-reached"); err != nil || eof {
+		return
+	}
+	if err := o.c.Command("seek", "0", "relative+exact"); err != nil {
+		o.log.Warn("videoout: paused track resync failed", "err", err)
+	}
 }
 
 // fail puts the Output in the failed state.
