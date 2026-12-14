@@ -1,12 +1,15 @@
 package readback
 
 import (
+	"errors"
 	"fmt"
 	"syscall"
 	"unsafe"
 
 	"github.com/Gumplefik/mediakit-go/internal/angle"
 )
+
+var ErrBusy = errors.New("readback: keyed mutex timeout")
 
 type object struct{ table *[49]uintptr }
 
@@ -31,7 +34,7 @@ func (d *D3DReader) Close() {
 }
 
 // Read maps a shared texture for the duration of use. Serialize calls on a reader.
-func (d *D3DReader) Read(handle uintptr, w, h int, nt bool, use func([]byte, int)) error {
+func (d *D3DReader) Read(handle uintptr, w, h int, nt bool, use func([]byte, int)) (err error) {
 	if d.device == nil {
 		err := angle.WithAdapter(d.LUID, func(adapter unsafe.Pointer) error {
 			driver := uintptr(1)
@@ -75,10 +78,17 @@ func (d *D3DReader) Read(handle uintptr, w, h int, nt bool, use func([]byte, int
 			return fmt.Errorf("keyed mutex: %#x", hr)
 		}
 		defer mutex.call(2)
-		if hr := mutex.call(8, 0, 100); hr != 0 {
+		if hr := mutex.call(8, 0, 5); hr != 0 {
+			if hr == 0x102 {
+				return ErrBusy
+			}
 			return fmt.Errorf("acquire: %#x", hr)
 		}
-		defer mutex.call(9, 0)
+		defer func() {
+			if hr := mutex.call(9, 0); hr != 0 {
+				err = fmt.Errorf("readback ReleaseSync: %#x", uint32(hr))
+			}
+		}()
 	}
 	var desc [11]uint32
 	shared.call(10, uintptr(unsafe.Pointer(&desc)))

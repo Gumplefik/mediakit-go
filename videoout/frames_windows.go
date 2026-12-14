@@ -19,6 +19,7 @@ type WindowsFrame struct {
 	Width, Height int
 	Handle        uintptr
 	BGRA          []byte
+	storage       *slot
 	release       func()
 }
 
@@ -97,7 +98,7 @@ func (o *Output) AcquireFrame() *WindowsFrame {
 	if s == nil {
 		return nil
 	}
-	out := &WindowsFrame{ID: s.id, AdapterLUID: s.luid, Width: s.w, Height: s.h, BGRA: s.data, release: sync.OnceFunc(s.drop)}
+	out := &WindowsFrame{storage: s, ID: s.id, AdapterLUID: s.luid, Width: s.w, Height: s.h, BGRA: s.data, release: sync.OnceFunc(s.drop)}
 	if s.gpu != nil {
 		out.Handle = s.gpu.Handle()
 	}
@@ -106,3 +107,13 @@ func (o *Output) AcquireFrame() *WindowsFrame {
 
 // CopyPixelBuffer is macOS-only. Windows hosts use AcquireFrame.
 func (o *Output) CopyPixelBuffer() uintptr { return 0 }
+
+// Retain creates another independent lease. Call while the original is
+// still leased, before Release. The caller must Release both leases.
+func (f *WindowsFrame) Retain() *WindowsFrame {
+	s := f.storage
+	s.refs.Add(1)
+	copy := *f
+	copy.release = sync.OnceFunc(s.drop)
+	return &copy
+}

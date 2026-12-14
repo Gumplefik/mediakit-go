@@ -79,6 +79,7 @@ type Output struct {
 	closed atomic.Bool
 
 	smu           sync.Mutex
+	fallback      error
 	path          Path
 	err           error
 	fixW          int
@@ -186,7 +187,7 @@ func open(h libmpv.Handle, opt Options, nat *natives) (_ *Output, err error) {
 	if err := o.c.ObserveProperty(1, "video-out-params", libmpv.FormatNone); err != nil {
 		return nil, fmt.Errorf("videoout: %w", err)
 	}
-	o.setPath(o.r.path(), nil)
+	o.publishPath(o.r.path(), nil, errHW)
 	if errHW != nil {
 		o.notifyPath(PathSW, errHW)
 	}
@@ -633,7 +634,7 @@ func (o *Output) replaceRenderer(target Path, cause error) error {
 	}
 
 	mark("attached")
-	o.setPath(target, nil)
+	o.publishPath(target, nil, cause)
 	if previous != target || cause != nil {
 		o.notifyPath(target, cause)
 	}
@@ -648,9 +649,19 @@ func (o *Output) fail(err error) {
 	o.notifyPath(PathNone, err)
 }
 
-func (o *Output) setPath(p Path, err error) {
+func (o *Output) setPath(p Path, err error) { o.publishPath(p, err, nil) }
+
+// RenderStatus returns the active path and fallback cause in one snapshot.
+func (o *Output) RenderStatus() (Path, error) {
 	o.smu.Lock()
-	o.path, o.err = p, err
+	defer o.smu.Unlock()
+	return o.path, o.fallback
+}
+
+func (o *Output) publishPath(p Path, err, cause error) {
+
+	o.smu.Lock()
+	o.path, o.err, o.fallback = p, err, cause
 	o.smu.Unlock()
 }
 

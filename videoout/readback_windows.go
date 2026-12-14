@@ -2,6 +2,9 @@ package videoout
 
 import "github.com/Gumplefik/mediakit-go/internal/readback"
 
+// ErrReadBusy reports temporary contention with another reader.
+var ErrReadBusy = readback.ErrBusy
+
 // FrameReader converts leased frames for CPU drawing and captures.
 // Serialize calls and Close after the last read.
 type FrameReader struct{ gpu readback.D3DReader }
@@ -34,8 +37,20 @@ func (r *FrameReader) RGBA(f *WindowsFrame, dst []byte) ([]byte, error) {
 			r.Close()
 			r.gpu.LUID = f.AdapterLUID
 		}
-		if err := r.gpu.Read(f.Handle, f.Width, f.Height, true, convert); err != nil {
-			return nil, err
+		// Retry once with a fresh device, including after removal on the same LUID.
+		for attempt := 0; ; attempt++ {
+			err := r.gpu.Read(f.Handle, f.Width, f.Height, true, convert)
+			if err == nil {
+				break
+			}
+			if err == ErrReadBusy {
+				return nil, err
+			}
+			r.Close()
+			if attempt != 0 {
+				return nil, err
+			}
+			r.gpu.LUID = f.AdapterLUID
 		}
 	}
 	return dst, nil
