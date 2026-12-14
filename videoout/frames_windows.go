@@ -14,6 +14,9 @@ import (
 // and tightly packed opaque BGRA bytes. ID identifies the backing storage,
 // not the OS handle (which Windows may reuse).
 type WindowsFrame struct {
+	// Retired closes when this texture leaves the pool. Consumers may
+	// evict cached views after issuing pending draws. Leases stay valid.
+	Retired       <-chan struct{}
 	ID            uint64
 	AdapterLUID   uint64 // zero for software frames
 	Width, Height int
@@ -33,13 +36,14 @@ func (f *WindowsFrame) Release() {
 var nextStorageID atomic.Uint64
 
 type slot struct {
-	refs   atomic.Int32 // pool + published frame + outstanding leases
-	id     uint64
-	luid   uint64
-	w, h   int
-	gpu    *angle.Shared
-	data   []byte
-	record func(uint64, bool, error)
+	retired chan struct{}
+	refs    atomic.Int32 // pool + published frame + outstanding leases
+	id      uint64
+	luid    uint64
+	w, h    int
+	gpu     *angle.Shared
+	data    []byte
+	record  func(uint64, bool, error)
 }
 
 func (s *slot) drop() {
@@ -98,7 +102,7 @@ func (o *Output) AcquireFrame() *WindowsFrame {
 	if s == nil {
 		return nil
 	}
-	out := &WindowsFrame{storage: s, ID: s.id, AdapterLUID: s.luid, Width: s.w, Height: s.h, BGRA: s.data, release: sync.OnceFunc(s.drop)}
+	out := &WindowsFrame{storage: s, Retired: s.retired, ID: s.id, AdapterLUID: s.luid, Width: s.w, Height: s.h, BGRA: s.data, release: sync.OnceFunc(s.drop)}
 	if s.gpu != nil {
 		out.Handle = s.gpu.Handle()
 	}

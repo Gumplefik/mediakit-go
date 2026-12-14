@@ -104,6 +104,9 @@ func (r *winRenderer) skip() error {
 
 func dropPool(pool []*slot) {
 	for _, s := range pool {
+		if s.retired != nil {
+			close(s.retired)
+		}
 		s.drop()
 	}
 }
@@ -170,6 +173,7 @@ func (r *winRenderer) takePool(w, h int) ([]*slot, error) {
 		s.refs.Store(1)
 		if r.surface != nil {
 			var err error
+			s.retired = make(chan struct{})
 			s.record = r.nat.record
 			s.luid = r.surface.LUID()
 			s.gpu, err = r.surface.NewShared(w, h)
