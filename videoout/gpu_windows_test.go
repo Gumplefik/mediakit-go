@@ -303,3 +303,37 @@ func TestPendingGPUCoalescing(t *testing.T) {
 		t.Fatal("last adapter request lost")
 	}
 }
+
+func TestWindowsPendingGPUExecution(t *testing.T) {
+	h := winPlayer(t)
+	o, err := Open(h, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer o.Close()
+	started, release := make(chan struct{}), make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
+	o.post(func() { close(started); <-release })
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("control thread blocked")
+	}
+	old := o.enqueueGPU(^uint64(0))
+	latest := o.enqueueGPU(0)
+	if latest != o.enqueueGPU(0) {
+		t.Fatal("identical switch was not merged")
+	}
+	unblock()
+	for _, r := range []*gpuRequest{old, latest} {
+		select {
+		case <-r.done:
+		case <-time.After(5 * time.Second):
+			t.Fatal("unreleased caller")
+		}
+	}
+	if !errors.Is(old.err, ErrSuperseded) || latest.err != nil || o.Path() != PathHW {
+		t.Fatal(old.err, latest.err, o.Path())
+	}
+}

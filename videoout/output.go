@@ -675,7 +675,8 @@ func (o *Output) fail(err error) {
 
 func (o *Output) setPath(p Path, err error) { o.publishPath(p, err, nil) }
 
-// RenderStatus returns the active path and fallback cause in one snapshot.
+// RenderStatus snapshots the active path and fallback cause. Close preserves
+// the final cause even though the path becomes PathNone.
 func (o *Output) RenderStatus() (Path, error) {
 	o.smu.Lock()
 	defer o.smu.Unlock()
@@ -749,7 +750,10 @@ func (o *Output) Close() error {
 		<-o.controlDone
 		o.closeJobs()
 		<-o.renderDone
-		o.setPath(PathNone, ErrClosed)
+		// Keep the last fallback available for post-close diagnostics.
+		o.smu.Lock()
+		o.path, o.err = PathNone, ErrClosed
+		o.smu.Unlock()
 		o.notifier.requestStop()
 		o.frames.clear()
 		if o.opt.TerminateOnClose {
