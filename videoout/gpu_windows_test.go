@@ -280,3 +280,26 @@ func TestWindowsInvalidAdapter(t *testing.T) {
 		return rgb[1] > 175 && rgb[0] < 50
 	}).Release()
 }
+
+func TestPendingGPUCoalescing(t *testing.T) {
+	o := &Output{frames: new(frames)}
+	a := o.enqueueGPU(11)
+	if a != o.enqueueGPU(11) {
+		t.Fatal("equal requests not merged")
+	}
+	b := o.enqueueGPU(22)
+	c := o.enqueueGPU(11)
+	for _, req := range []*gpuRequest{a, b} {
+		select {
+		case <-req.done:
+			if !errors.Is(req.err, ErrSuperseded) {
+				t.Fatal(req.err)
+			}
+		default:
+			t.Fatal("pending caller not released")
+		}
+	}
+	if o.frames.pending != c {
+		t.Fatal("last adapter request lost")
+	}
+}

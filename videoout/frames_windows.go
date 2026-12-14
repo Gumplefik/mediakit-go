@@ -56,9 +56,10 @@ func (s *slot) drop() {
 }
 
 type frames struct {
-	mu     sync.Mutex
-	latest *slot
-	n      uint64
+	pending *gpuRequest
+	mu      sync.Mutex
+	latest  *slot
+	n       uint64
 }
 
 func newFrames(*natives) *frames { return new(frames) }

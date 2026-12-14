@@ -1,6 +1,7 @@
 package videoout
 
 import (
+	"errors"
 	"fmt"
 
 	"github.com/Gumplefik/mediakit-go/internal/angle"
@@ -12,6 +13,15 @@ type Adapter = angle.Adapter
 // Adapters enumerates DXGI hardware adapters, excluding software devices.
 func Adapters() ([]Adapter, error) { return angle.Adapters() }
 
+// ErrSuperseded means a newer adapter request replaced a queued switch.
+var ErrSuperseded = errors.New("videoout: GPU request superseded")
+
+type gpuRequest struct {
+	luid uint64
+	done chan struct{}
+	err  error
+}
+
 // SetGPU switches to the window device's DXGI adapter LUID. Zero requests
 // the system default. ModeAuto can recover from SW on a later SetGPU.
 // Check Path after success: an unavailable adapter may have led to SW.
@@ -21,17 +31,43 @@ func (o *Output) SetGPU(luid uint64) error {
 	if o.closed.Load() {
 		return ErrClosed
 	}
-	result := make(chan error, 1)
-	o.post(func() { result <- o.switchGPU(luid) })
+	req := o.enqueueGPU(luid)
 	select {
-	case err := <-result:
-		return err
+	case <-req.done:
+		return req.err
 	case <-o.controlDone:
 		if err := o.Err(); err != nil {
 			return err
 		}
 		return ErrClosed
 	}
+}
+
+// Coalesce only pending requests. Never interrupt a context rebuild.
+func (o *Output) enqueueGPU(luid uint64) *gpuRequest {
+	f := o.frames
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	old := f.pending
+	if old != nil && old.luid == luid {
+		return old
+	}
+	req := &gpuRequest{luid: luid, done: make(chan struct{})}
+	f.pending = req
+	if old != nil {
+		old.err = ErrSuperseded
+		close(old.done)
+		return req
+	}
+	o.post(func() {
+		f.mu.Lock()
+		next := f.pending
+		f.pending = nil
+		f.mu.Unlock()
+		next.err = o.switchGPU(next.luid)
+		close(next.done)
+	})
+	return req
 }
 
 func (o *Output) switchGPU(luid uint64) error {
