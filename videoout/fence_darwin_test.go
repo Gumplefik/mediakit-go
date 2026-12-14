@@ -38,8 +38,11 @@ func TestFencePolling(t *testing.T) {
 			err = e.draw()
 		}
 	})
-	if err != nil || calls < 4 || last.Sub(first) < 3*time.Millisecond || e.fr.count() != 1 {
-		t.Fatalf("draw=%v calls=%d frames=%d", err, calls, e.fr.count())
+	// The first timeout gets one early retry. Further timeouts must still
+	// yield for a full interval so a slow GPU does not cause a busy loop.
+	minWait := firstFencePollDelay + 2*fencePollInterval
+	if err != nil || calls < 4 || last.Sub(first) < minWait || e.fr.count() != 1 {
+		t.Fatalf("draw=%v calls=%d waited=%v frames=%d", err, calls, last.Sub(first), e.fr.count())
 	}
 }
 

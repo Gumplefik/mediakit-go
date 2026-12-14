@@ -15,6 +15,7 @@ import (
 // fenceTimeout bounds the wait for the GPU to finish a frame.
 const fenceTimeout = time.Second
 const fencePollInterval = time.Millisecond
+const firstFencePollDelay = 250 * time.Microsecond
 
 // hwPixelFormatAttributes are layer 1's (OpenGLHelpers.swift, from mpv):
 // AllowOfflineRenderers and SupportsAutomaticGraphicsSwitching keep a
@@ -334,6 +335,9 @@ func (r *hwRenderer) waitFence(sync uintptr) error {
 	defer n.deleteSync(sync)
 	deadline := time.Now().Add(fenceTimeout)
 	n.flush()
+	// Most frames finish well within a millisecond. Check once sooner
+	// before using the normal interval for a busy GPU.
+	delay := firstFencePollDelay
 	for time.Now().Before(deadline) {
 		if r.closing != nil && r.closing.Load() {
 			return ErrClosed
@@ -342,7 +346,8 @@ func (r *hwRenderer) waitFence(sync uintptr) error {
 		case cgl.ALREADY_SIGNALED, cgl.CONDITION_SATISFIED:
 			return nil
 		case cgl.TIMEOUT_EXPIRED:
-			time.Sleep(min(fencePollInterval, time.Until(deadline)))
+			time.Sleep(min(delay, time.Until(deadline)))
+			delay = fencePollInterval
 		default:
 			return fmt.Errorf("waiting for the GPU to finish a frame: %#x", status)
 		}
