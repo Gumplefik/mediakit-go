@@ -60,8 +60,9 @@ type Output struct {
 	// change, a failure or a skipped frame).
 	force bool
 	// After a renderer switch, wait for mpv to supply a frame before redrawing.
-	waitFrame bool
-	retry     <-chan time.Time
+	waitFrame  bool
+	traceStart time.Time // render thread only
+	retry      <-chan time.Time
 
 	jmu        sync.RWMutex // guards sending on jobs against closing it
 	jobsClosed bool
@@ -275,6 +276,10 @@ func (o *Output) renderResult(err error) {
 	switch {
 	case err == nil:
 		o.fails = 0
+		if !o.traceStart.IsZero() {
+			o.log.Info("videoout: first frame", "generation", o.generation, "elapsed", time.Since(o.traceStart))
+			o.traceStart = time.Time{}
+		}
 		o.notifyFrame()
 	case errors.Is(err, ErrClosed):
 		return
@@ -565,6 +570,12 @@ func (o *Output) pathFailed(p Path, cause error) {
 // detached before destroying its active render context. The old frame may
 // still be leased, but a new GPU must not see that frame as its own.
 func (o *Output) replaceRenderer(target Path, cause error) error {
+	started := time.Now()
+	mark := func(stage string) {
+		if o.opt.Logger != nil {
+			o.log.Info("videoout: rebind", "stage", stage, "target", target, "luid", o.opt.GPURegistryID, "elapsed", time.Since(started))
+		}
+	}
 	// The software path applies the file's rotation itself. Read it while
 	// the old track is still selected, before sizing the SW candidate.
 	if rotation, err := o.c.GetInt64("current-tracks/video/demux-rotation"); err == nil {
@@ -576,17 +587,22 @@ func (o *Output) replaceRenderer(target Path, cause error) error {
 	if err == nil {
 		err = o.c.SetPropertyString("vid", "no")
 	}
+	mark("detached")
 	o.do(func() {
 		o.closeRenderer()
 		if runtime.GOOS == "windows" {
 			o.frames.clear()
 		}
 		o.waitFrame = true
+		if o.opt.Logger != nil {
+			o.traceStart = started
+		}
 	})
 	if err != nil {
 		o.fail(fmt.Errorf("%w: detaching video: %w", ErrNoRenderer, errors.Join(cause, err)))
 		return o.Err()
 	}
+	mark("released")
 	previous := o.Path()
 	if target == PathHW {
 		if orig, ok := o.saved["video-rotate"]; ok {
@@ -607,6 +623,7 @@ func (o *Output) replaceRenderer(target Path, cause error) error {
 		o.fail(fmt.Errorf("%w: %w", ErrNoRenderer, errors.Join(cause, err)))
 		return o.Err()
 	}
+	mark("created")
 	if vid != "" && vid != "no" {
 		if err := o.c.SetPropertyString("vid", vid); err != nil {
 			o.do(o.closeRenderer)
@@ -615,6 +632,7 @@ func (o *Output) replaceRenderer(target Path, cause error) error {
 		}
 	}
 
+	mark("attached")
 	o.setPath(target, nil)
 	if previous != target || cause != nil {
 		o.notifyPath(target, cause)
